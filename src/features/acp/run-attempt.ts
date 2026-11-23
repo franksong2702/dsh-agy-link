@@ -385,6 +385,8 @@ export async function runAcpAttempt(
     ...(sessionKey === '' ? {} : { sessionId: sessionKey }),
     telemetryFlags: cfg.disableTelemetry,
   })
+  deps.cleanReviewRegistry?.(env)
+  const mcpServers = await input.prepareReview?.prepareAcp?.(env, sessionKey)
 
   let proc!: AcpProcess
   let sid = ''
@@ -418,13 +420,17 @@ export async function runAcpAttempt(
         cwd: sessionCwd,
         ...(resumeId ? { resumeId } : {}),
         addDirs: input.addDirs,
+        ...(mcpServers && mcpServers.length > 0 ? { mcpServers } : {}),
         model: resolveModelSlug(input.activeModel || cfg.defaultModel),
         ...(input.effort ? { effort: input.effort } : {}),
         mode: input.permissionMode,
       })
       sid = opened.sessionId
       if (opened.resumeFailed) {
-        const rebuilt = await rebuildAcpSession({ deps, input, proc, previousSid: sid, workspaceRoot })
+        const rebuilt = await rebuildAcpSession({
+          deps, input, proc, previousSid: sid, workspaceRoot,
+          ...(mcpServers && mcpServers.length > 0 ? { mcpServers } : {}),
+        })
         sid = rebuilt.sid
         prompt = rebuilt.prompt
       }

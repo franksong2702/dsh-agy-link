@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.6.66-dsh.session.1 (2026-11-23)
+
+- **Rebase onto upstream `0.6.66`**: adopts persistent ACP default transport, CLI quota refresh anti-popup protection, DSH `/goal` & `/plan` 1:1 state machines, background task wakeup, and upstream `effort-unsupported-store` / `advertisedEfforts` self-heal.
+- **Dual-transport `dsh-model-review` (`session-mcp.ts`, `agy-review.ts`, `bridge.mjs`)**: supports both persistent `agy acp` sessions (via per-session `mcpServers` + turn-gated private `0600` Unix socket channel with automatic `mcp_config.json` shadow cleanup) and `agy -p` CLI invocations across authorized native DSH routes (`openai-codex/*`, `deepseek-*`).
+- **Claude 5.5 & Argon reasoning effort forwarding**: enables explicit `reasoningEffort` in `adapter.ts` across both ACP (`thought_level`) and CLI (`--effort`) for `claude-opus-5-5`, `claude-sonnet-5-5`, and `argon`.
+- **Legacy MCP bridge hygiene**: hides `dsh_list_models`, `dsh_delegate_model`, `dsh_check_delegation` from `dsh-tools-<port>` and caps overlong MCP tool names (`<= 42` chars) to satisfy `agy` 1.5+ `<= 64`-char `mcp_<server>_<tool>` validation.
+
 ## 0.6.66 (2026-11-22)
 
 ### English

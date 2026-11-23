@@ -2907,3 +2907,23 @@ test('plan approval continues execution via agy (drops --mode plan) while dismis
     delete process.env.FAKE_AGY_ARGS_FILE
   }
 })
+
+test('claude-opus-5-5 and claude-sonnet-5-5 forward explicit --effort to agy', async () => {
+  const { adapter, argsFile } = makeAdapter()
+  process.env.FAKE_AGY_MODE = 'ok'
+  process.env.FAKE_AGY_ARGS_FILE = argsFile
+  try {
+    const { chunks } = await runTurn(adapter, [msg('user', 'hello')], {
+      model: 'claude-opus-5-5',
+      reasoningEffort: 'high',
+    } as Partial<GenerateOptions>)
+    const finish = chunks[chunks.length - 1] as { type: string; reason: { kind: string } }
+    assert.equal(finish.reason.kind, 'stop')
+    const argv = JSON.parse(readFileSync(argsFile, 'utf8')) as string[]
+    const idx = argv.indexOf('--effort')
+    assert.ok(idx >= 0, `expected --effort in argv: ${JSON.stringify(argv)}`)
+    assert.equal(argv[idx + 1], 'high')
+  } finally {
+    delete process.env.FAKE_AGY_ARGS_FILE
+  }
+})

@@ -3,6 +3,7 @@
 // Moved verbatim out of src/host/adapter.ts so the adapter file stays a thin
 // orchestrator. The adapter re-exports this type, so `import type {
 // AgyAdapterDeps } from '.../adapter.ts'` keeps working for hosts and tests.
+import type { GenerateOptions } from '@deepseek-ai/dsh-llm'
 import type { BackgroundTurnObserver } from '../common/background-types.ts'
 import type { ManagedAccount } from '../common/pool-types.ts'
 import type { PluginConfig } from '../common/types.ts'
@@ -12,7 +13,7 @@ import type { AccountPoolManager } from '../host/pool.ts'
 import type { RunRecording, RunRegistry } from '../host/recording.ts'
 import type { StreamJsonParser } from '../host/parser.ts'
 import type { ImageRefLike } from '../host/media.ts'
-import type { AcpSessionNotice, AttemptDeps, AttemptInput, AttemptSlot } from './attempt.ts'
+import type { AcpSessionNotice, AttemptDeps, AttemptInput, AttemptReviewHandle, AttemptSlot } from './attempt.ts'
 
 export interface AgyAdapterDeps {
   getConfig: () => PluginConfig
@@ -112,4 +113,9 @@ export interface AgyAdapterDeps {
    * account we dispatched.
    */
   reinstallCredentialSlot?: (account: ManagedAccount) => boolean
+  reviewForRequest?: (
+    options: Pick<GenerateOptions, 'provider' | 'sessionId' | 'signal'>,
+    cwd: string,
+  ) => AttemptReviewHandle | undefined
+  cleanReviewRegistry?: (env: NodeJS.ProcessEnv) => void
 }

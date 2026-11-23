@@ -5,6 +5,8 @@
 // & translation runtime helpers live in ./service-helpers.ts.
 import type { Context } from '@deepseek-ai/cordis'
 import { join } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { attachAgyReview, removeReviewRegistry } from './agy-review.ts'
 import { writeFileAtomicSync } from '../common/atomic-write.ts'
 import { dshHome, overridesPath, readOverrides, resolveConfig, stateDir } from '../common/config.ts'
 import { PROVIDER_ID, type PluginConfig } from '../common/types.ts'
@@ -399,6 +401,8 @@ export function createHostServices(ctx: Context, entryConfig: Record<string, unk
   })
 
   let mirrorToolCheck: ((sessionId?: string) => boolean) | undefined = undefined
+  const reviewScript = fileURLToPath(new URL('./bridge.mjs', import.meta.url))
+  const reviewForRequest = attachAgyReview(ctx, reviewScript, log)
 
   adapter = new AgyAdapter({
     getConfig,
@@ -433,6 +437,8 @@ export function createHostServices(ctx: Context, entryConfig: Record<string, unk
     backgroundObserver: backgroundWakeup,
     appendAcpNotice,
     noteAcpReport: (sessionKey, text, seq) => backgroundWakeup.noteAcpReport(sessionKey, text, seq),
+    reviewForRequest,
+    cleanReviewRegistry: removeReviewRegistry,
     // Gate 2 recovery: agy proved it loaded a different account than the one we
     // dispatched, so the slot must be rewritten before the single retry.
     reinstallCredentialSlot: (account) => {

@@ -82,6 +82,17 @@ export interface SpawnedAttempt {
   runLogsBefore: AgyLogSnapshot
 }
 
+async function prepareCliReviewGrant(
+  input: AttemptInput,
+  env: NodeJS.ProcessEnv,
+): Promise<{ dispose(): void } | undefined> {
+  if (!input.prepareReview) return undefined
+  const grant = await input.prepareReview(env)
+  if (!grant) return undefined
+  Object.assign(env, grant.env)
+  return grant
+}
+
 /**
  * Spawn the child under the held slot. Installs the line callback (parser feed
  * + tool watchdog + first-event hand-off), registers the run for steer
@@ -147,6 +158,7 @@ export async function startAttemptProcess(
     // line before startAgyProcess() even returns, and that first line is the
     // proof that agy is past its credential read.
     const slotHandoff = slot.armHandoff()
+    const reviewGrant = await prepareCliReviewGrant(input, env)
     const effectiveCwd = input.persistBinding && input.binding?.cwd ? input.binding.cwd : workspaceRoot
     proc = startAgyProcess({
       bin: input.bin,
@@ -177,6 +189,7 @@ export async function startAttemptProcess(
       ),
     })
     spawned = true
+    void proc.outcome.finally(() => reviewGrant?.dispose())
     recorder.attachProcess(proc)
     if (!input.isAux && sessionKey !== '') {
       recorder.rec.requestAbort = () => proc.kill('abort')

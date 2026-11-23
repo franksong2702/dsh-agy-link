@@ -306,17 +306,15 @@ export class AgyAdapter extends LlmAdapter {
     const rawModel = options.model
     const model = resolveModelSlug(rawModel)
     const entry = findEntry(catalog, model)
-    const isGemini = (model === '' ? cfg.defaultModel : model).toLowerCase().startsWith('gemini')
+    const effortTarget = (model === '' ? cfg.defaultModel : model).toLowerCase()
+    const isEffortCapable = effortTarget === '' || effortTarget.startsWith('gemini') || effortTarget.startsWith('argon') || /^claude-(?:sonnet|opus)-5-5$/.test(effortTarget) || Boolean(entry?.efforts?.length)
     // The catalog is advisory (the fallback list may be stale): accept unknown
     // ids, but validate explicit reasoning efforts against known entries.
     let effort: string | undefined
-    if (isGemini && !suppressEffort) {
+    if (isEffortCapable && !suppressEffort) {
       if (this.isEffortUnsupported(model)) {
-        // agy told us this model takes no --effort (issue #67). Asking again
-        // would fail the whole invocation, so the flag is dropped silently —
-        // the requested level is simply not selectable on this agy build.
         effort = undefined
-      } else if (policy.pinLowEffort) {
+      } else if (policy.pinLowEffort && effortTarget.startsWith('gemini')) {
         effort = 'low'
       } else if (options.reasoningEffort !== undefined) {
         const wanted = String(options.reasoningEffort)
@@ -327,7 +325,7 @@ export class AgyAdapter extends LlmAdapter {
           throw new LlmError('reasoning effort ' + wanted + ' is not supported by ' + model, Err.UNSUPPORTED_REASONING_EFFORT)
         }
         effort = wanted
-      } else if (entry && entry.efforts) {
+      } else if (entry && entry.efforts && effortTarget.startsWith('gemini')) {
         effort = defaultEffortFor(entry, cfg)
       }
     }
@@ -413,6 +411,7 @@ export class AgyAdapter extends LlmAdapter {
         deliverContext: (digest: string, key: string, extraAddDirs: string[]) => deliverContext(digest, key, extraAddDirs, cfg),
       },
     })
+    const prepareReview = !isAux ? this.deps.reviewForRequest?.(options, workspaceRoot) : undefined
     let prompt = plan.prompt
     let binding = plan.binding
     const bindingKey = plan.bindingKey
@@ -423,21 +422,8 @@ export class AgyAdapter extends LlmAdapter {
     const newlySentImageIds = plan.newlySentImageIds
     const lastAssistantIdx = plan.lastAssistantIdx
 
-    // Intentionally no prompt-side "recovery boundary" injection: keyword
-    // matching on user text (missing/not found/enoent) false-positives and
-    // is a plugin-side prompt injection. Guidance for missing_file lives in
-    // /agy status via classifyToolError (commands.ts).
-
-    // Session ownership: steer preemption + duplicate-submission debounce.
-    //
-    // - Identical prompt while a live run owns the session → BUSY. Never
-    //   abort it: a mid-maven/compile agy tool is silent on stdout for many
-    //   minutes (issue #33), and killing it to "retry" destroys the work.
-    // - Different prompt while a live run owns the session → preempt (steer).
-    // - Once a run has settled (success / error / abort) a retry of the same
-    //   prompt must go through: DSH auto-retries after failures, and a
-    //   time-only wall turned every fast agy failure into a BUSY dead-end
-    //   (issue #32).
+    // Session ownership: identical prompt while live -> BUSY; different -> steer;
+    // settled run -> allow immediate retry (issues #32, #33).
     if (!isAux && sessionKey !== '') {
       const now = Date.now()
       if (this.activeSessionPrompts.size > 100) {
@@ -562,6 +548,7 @@ export class AgyAdapter extends LlmAdapter {
       ...(this.deps.appendAcpNotice === undefined ? {} : { appendAcpNotice: this.deps.appendAcpNotice }),
       ...(this.deps.noteAcpReport === undefined ? {} : { noteAcpReport: this.deps.noteAcpReport }),
       ...(this.deps.reinstallCredentialSlot === undefined ? {} : { reinstallCredentialSlot: this.deps.reinstallCredentialSlot }),
+      ...(this.deps.cleanReviewRegistry === undefined ? {} : { cleanReviewRegistry: this.deps.cleanReviewRegistry }),
     }
     const attemptInput: AttemptInput = {
       cfg,
@@ -586,6 +573,7 @@ export class AgyAdapter extends LlmAdapter {
       family,
       signal: options.signal,
       agyOnEvent: options.agyOnEvent,
+      ...(prepareReview === undefined ? {} : { prepareReview }),
       ...resolveAttemptOverrides(options, cfg),
     }
     const rec = yield* runAgyAttempt(attemptDeps, attemptInput)

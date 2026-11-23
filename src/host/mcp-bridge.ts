@@ -20,7 +20,7 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 import { chmodSync, existsSync, mkdirSync, readFileSync, unlinkSync } from 'node:fs'
 import { writeFileAtomicSync } from '../common/atomic-write.ts'
 import { basename, dirname, join } from 'node:path'
-import { randomBytes, timingSafeEqual } from 'node:crypto'
+import { createHash, randomBytes, timingSafeEqual } from 'node:crypto'
 import { readJsonBody } from './read-json-body.ts'
 import { extractMcpContentBlocks, prepareMcpTools } from './mcp-schema.ts'
 import { homedir } from 'node:os'
@@ -36,7 +36,10 @@ const MCP_SERVER_KEY = 'dsh-tools'
  *                   over the bridge would let the agy child re-enter the bridge.
  * Kept in one place so the /tools listing and the /call guard can never drift.
  */
-const INTERNAL_TOOL_NAMES = new Set(['run_code', 'agy_ask', 'agy_tool', 'agy_image'])
+const INTERNAL_TOOL_NAMES = new Set([
+  'run_code', 'agy_ask', 'agy_tool', 'agy_image',
+  'dsh_list_models', 'dsh_delegate_model', 'dsh_check_delegation',
+])
 
 /** Minimal structural view of the DSH tool registry we need. */
 export interface ToolsServiceLike {
@@ -209,7 +212,11 @@ export function startMcpBridge(opts: {
           // internal transports / loopback-only helpers are not bridgeable
           .filter((t) => !INTERNAL_TOOL_NAMES.has(t.name))
           .map((t) => {
-            const base = toMcpName(t.name)
+            const rawBase = toMcpName(t.name)
+            // agy 1.5+ enforces <= 64 chars on `mcp_dsh-tools-<port>_<name>` (~20-char prefix).
+            const base = rawBase.length > 42
+              ? rawBase.slice(0, 35) + '_' + createHash('sha1').update(t.name).digest('hex').slice(0, 6)
+              : rawBase
             let name = base
             for (let i = 2; used.has(name); i++) name = base + '__' + i
             used.add(name)

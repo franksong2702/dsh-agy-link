@@ -434,3 +434,39 @@ test('issue #150: /tools lists preset-scoped tools for the spawning session', as
     await bridge.close()
   }
 })
+
+test('legacy MCP bridge hides delegation tools and caps overlong MCP tool names for agy <=64-char limit', async () => {
+  const overlongName = 'mcp__agent_desktop__desktop_dismiss_all_notifications_extra'
+  const tools = {
+    schemas: () => [
+      { name: 'echo', description: 'echo', parameters: { type: 'object', properties: {} } },
+      { name: overlongName, description: 'overlong', parameters: { type: 'object', properties: {} } },
+      { name: 'dsh_delegate_model', description: 'delegate', parameters: { type: 'object', properties: {} } },
+      { name: 'dsh_list_models', description: 'list', parameters: { type: 'object', properties: {} } },
+      { name: 'dsh_check_delegation', description: 'check', parameters: { type: 'object', properties: {} } },
+    ],
+    execute: async () => ({ results: [], additionalContexts: [], concluded: false }),
+  }
+  const bridge = await startMcpBridge({
+    bridgeScript: BRIDGE_SCRIPT,
+    tools: () => tools,
+    allowlist: () => '',
+  })
+  try {
+    const listRes = await fetch(bridge.url + '/tools', {
+      headers: { Authorization: 'Bearer ' + bridge.token },
+    })
+    const listed = (await listRes.json()) as { tools: Array<{ name: string; dshName: string }> }
+    assert.deepEqual(listed.tools.map((t) => t.dshName), ['echo', overlongName])
+    const mappedLong = listed.tools.find((t) => t.dshName === overlongName)!
+    assert.ok(mappedLong.name.length <= 42, `expected <=42 chars, got ${mappedLong.name.length}: ${mappedLong.name}`)
+    const callRes = await fetch(bridge.url + '/call', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + bridge.token },
+      body: JSON.stringify({ dshName: 'dsh_delegate_model', arguments: { model: 'openai-codex/gpt-6.2-astra', prompt: 'hi' } }),
+    })
+    assert.equal(callRes.status, 400)
+  } finally {
+    await bridge.close()
+  }
+})

@@ -364,9 +364,10 @@ export class AcpProcess extends EventEmitter {
   private async restoreSession(
     sessionId: string,
     cwd: string,
+    mcpServers: readonly Record<string, unknown>[] = [],
   ): Promise<{ sessionId: string; status: AcpSessionOpenStatus } | null> {
     try {
-      const r = await this.request('session/resume', { sessionId, cwd, mcpServers: [] }, 30_000)
+      const r = await this.request('session/resume', { sessionId, cwd, mcpServers: [...mcpServers] }, 30_000)
       const sid = typeof r.sessionId === 'string' && r.sessionId !== '' ? r.sessionId : sessionId
       return { sessionId: sid, status: 'resumed' }
     } catch {
@@ -390,7 +391,7 @@ export class AcpProcess extends EventEmitter {
       }
     })
     try {
-      const r = await this.request('session/load', { sessionId, cwd, mcpServers: [] }, 30_000)
+      const r = await this.request('session/load', { sessionId, cwd, mcpServers: [...mcpServers] }, 30_000)
       const sid = typeof r.sessionId === 'string' && r.sessionId !== '' ? r.sessionId : sessionId
       // Give the replay a moment to arrive before judging it.
       if (replayed === 0) await new Promise((r2) => setTimeout(r2, 300))
@@ -407,11 +408,13 @@ export class AcpProcess extends EventEmitter {
     cwd: string
     resumeId?: string
     addDirs?: readonly string[]
+    mcpServers?: readonly Record<string, unknown>[]
     model?: string
     effort?: string
     mode?: PermissionMode
   }): Promise<AcpOpenSessionResult> {
     await this.ensureInitialized()
+    const mcpServers = opts.mcpServers ? [...opts.mcpServers] : []
     let sid = ''
     let status: AcpSessionOpenStatus = 'created'
     let resumeFailed = false
@@ -420,7 +423,7 @@ export class AcpProcess extends EventEmitter {
         sid = opts.resumeId
         status = 'cached'
       } else {
-        const restored = await this.restoreSession(opts.resumeId, opts.cwd)
+        const restored = await this.restoreSession(opts.resumeId, opts.cwd, mcpServers)
         if (restored !== null) {
           sid = restored.sessionId
           status = restored.status
@@ -432,7 +435,7 @@ export class AcpProcess extends EventEmitter {
       }
     }
     if (sid === '') {
-      const params: Record<string, unknown> = { cwd: opts.cwd, mcpServers: [] }
+      const params: Record<string, unknown> = { cwd: opts.cwd, mcpServers }
       if (opts.addDirs && opts.addDirs.length > 0) params.additionalDirectories = [...opts.addDirs]
       const r = await this.request('session/new', params, 30_000)
       sid = typeof r.sessionId === 'string' ? r.sessionId : ''
