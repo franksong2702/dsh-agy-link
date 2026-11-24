@@ -324,6 +324,32 @@ export class AcpSessionPool {
     return evicted
   }
 
+  /** Evict all ACP processes belonging to one account (e.g. account deleted/re-authed). */
+  evictAccount(accountId: string, force = false): number {
+    const prefix = `${accountId || 'primary'}|`
+    let evicted = 0
+    for (const [k, p] of [...this.procs.entries()]) {
+      if (!k.startsWith(prefix)) continue
+      this.procs.delete(k)
+      if (!force && this.hasRetainedSession(p)) {
+        this.drain(k, p, 'account-removed')
+      } else {
+        this.closeProc(p, force)
+      }
+      evicted++
+    }
+    if (force) {
+      for (const [id, entry] of [...this.draining.entries()]) {
+        if (!entry.key.startsWith(prefix)) continue
+        this.draining.delete(id)
+        this.closeProc(entry.proc, true)
+        evicted++
+      }
+    }
+    this.stopSweepTimerIfEmpty()
+    return evicted
+  }
+
   /**
    * Hold a session open across turns so its background work can still report.
    * `sessionKey` is the DSH session the user sees; drain notices need it

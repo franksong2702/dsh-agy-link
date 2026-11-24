@@ -14,6 +14,7 @@ import test from 'node:test'
 import {
   Err,
   isAuthoritativeAuthError,
+  isTransportFailure,
   looksLikeAuthFailure,
   looksLikeAuthVerificationJitter,
   looksLikeNetworkError,
@@ -164,4 +165,26 @@ test('readAgyRunLogText captures bytes appended to a same-second cli-*.log file'
   const text = readAgyRunLogText(home, before)
   assert.ok(text.includes('keyringAuth: timed out after 10s'), 'must read appended bytes on same-second collision')
   assert.ok(!text.includes('first run prefix'), 'must not re-read pre-snapshot bytes')
+})
+
+test('isTransportFailure: genuine sign-out log with "Print mode: silent auth failed" stays AUTH, not NETWORK', () => {
+  // Regression for session-e546c2ca turn 33: agy always logs `Print mode: silent
+  // auth failed` when no stored credential exists. Treating that phrase alone as
+  // a network error turned real sign-outs into NETWORK and blocked rotation on
+  // shared-egress pools.
+  const rawErrText = "Error: authentication required. Run 'agy' to log in, then retry. error: authentication failed or timed out"
+  assert.equal(looksLikeNetworkError('Print mode: silent auth failed'), false)
+  assert.equal(isTransportFailure({ rawErrText, runLogText: SIGNOUT_LOG }), false)
+  // Real network jitter logs still classify as transport failure.
+  assert.equal(isTransportFailure({ rawErrText, runLogText: JITTER_LOG }), true)
+})
+
+test('AccountPoolManager.deleteAccount fires onAccountRemoved callback', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'agy-pool-del-cb-'))
+  const pool = new AccountPoolManager(dir)
+  const acc = pool.createAccountSlot('Temp')
+  const removed: string[] = []
+  pool.onAccountRemoved = (id) => removed.push(id)
+  assert.equal(pool.deleteAccount(acc.id), true)
+  assert.deepEqual(removed, [acc.id])
 })

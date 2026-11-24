@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.6.66-dsh.session.2 (2026-11-23)
+
+- **Fix genuine sign-outs misclassified as `NETWORK` (`failures.ts`)**: removed bare `silent auth failed` from `looksLikeNetworkError()`, which matched every real sign-out `cli-*.log` (`Print mode: silent auth failed`), mislabeled `AUTH` as `NETWORK`, suppressed account rotation under shared egress, and prevented `noteAuthFailure`.
+- **Discard failed/deleted ACP processes (`run-attempt.ts`, `acp/pool.ts`, `pool.ts`, `services.ts`)**: immediately discard unauthenticated/uninitialized ACP child processes on pre-stream failure instead of leaving them pooled, and force-evict all ACP processes belonging to an account when `deleteAccount()` removes it.
+- **Pre-spawn isolated credential backup restore (`run-attempt.ts`, `attempt-spawn.ts`)**: invoke `readAccountCredential()` before ACP/CLI spawns for isolated accounts so a missing/corrupted `antigravity-oauth-token` self-heals from `.bak` before hitting `auth_required`.
+- **Deduplicate raw error fragments (`attempt-outcome.ts`, `run-attempt.ts`)**: stop repeating identical error strings (`authentication failed or timed out`) across `stderrTail`, `lastResultError`, and `result.error`.
+
 ## 0.6.66-dsh.session.1 (2026-11-23)
 
 - **Rebase onto upstream `0.6.66`**: adopts persistent ACP default transport, CLI quota refresh anti-popup protection, DSH `/goal` & `/plan` 1:1 state machines, background task wakeup, and upstream `effort-unsupported-store` / `advertisedEfforts` self-heal.

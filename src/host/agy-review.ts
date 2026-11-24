@@ -151,31 +151,35 @@ export function attachAgyReview(ctx: Context, script: string, log: (message: str
   const local = new AsyncLocalStorage<{ request: GenerateOptions; grant: ReviewGrant }>()
   const transport = createSessionMcp()
   removeReviewRegistry(process.env)
-  ctx.effect(() => () => {
-    transport.dispose()
-    removeReviewRegistry(process.env)
-  })
-  ctx.on('llm/stream', (request, next) => {
-    if (request.provider !== PROVIDER_ID || !isAgentLoopRequest(request) || request.signal?.aborted) return next()
-    const review = ctx.get('dshModelReview') as ModelReviewService | undefined
-    const grant = review?.openAgyTurn(request)
-    const source = next()
-    if (!grant) return source
-    return (async function* (): AsyncIterable<StreamChunk> {
-      const call = (fn: () => ReturnType<AsyncIterator<StreamChunk>['next']>) => local.run({ request, grant }, fn)
-      const iterator = local.run({ request, grant }, () => source[Symbol.asyncIterator]())
-      let finished = false
-      try {
-        while (true) {
-          const item = await call(() => iterator.next())
-          if (item.done) { finished = true; return }
-          yield item.value
+  if (typeof ctx.effect === 'function') {
+    ctx.effect(() => () => {
+      transport.dispose()
+      removeReviewRegistry(process.env)
+    })
+  }
+  if (typeof ctx.on === 'function') {
+    ctx.on('llm/stream', (request, next) => {
+      if (request.provider !== PROVIDER_ID || !isAgentLoopRequest(request) || request.signal?.aborted) return next()
+      const review = ctx.get('dshModelReview') as ModelReviewService | undefined
+      const grant = review?.openAgyTurn(request)
+      const source = next()
+      if (!grant) return source
+      return (async function* (): AsyncIterable<StreamChunk> {
+        const call = (fn: () => ReturnType<AsyncIterator<StreamChunk>['next']>) => local.run({ request, grant }, fn)
+        const iterator = local.run({ request, grant }, () => source[Symbol.asyncIterator]())
+        let finished = false
+        try {
+          while (true) {
+            const item = await call(() => iterator.next())
+            if (item.done) { finished = true; return }
+            yield item.value
+          }
+        } finally {
+          if (!finished && iterator.return) await call(() => iterator.return!())
         }
-      } finally {
-        if (!finished && iterator.return) await call(() => iterator.return!())
-      }
-    })()
-  })
+      })()
+    })
+  }
   return (options, cwd) => {
     const scoped = local.getStore()
     if (!scoped || options.provider !== PROVIDER_ID || options.sessionId !== scoped.request.sessionId ||

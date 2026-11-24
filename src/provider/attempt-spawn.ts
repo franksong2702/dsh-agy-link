@@ -10,6 +10,8 @@ import type { AgyEvent } from '../common/types.ts'
 import type { RunningProcess } from '../host/runner.ts'
 import { ensureIsolatedKeychain, startAgyProcess } from '../host/runner.ts'
 import { agyHomeDirFor, snapshotAgyLogs, type AgyLogSnapshot } from '../host/agy-log.ts'
+import { readAccountCredential } from '../domain/credentials/backup.ts'
+import { accountTokenFilePath } from '../domain/credentials/docs.ts'
 import { buildAgyEnv, pickProxy } from '../runtime/net/account-env.ts'
 import type {
   AttemptDeps,
@@ -93,6 +95,14 @@ async function prepareCliReviewGrant(
   return grant
 }
 
+function prepareIsolatedAccountHome(account: AttemptInput['account'], log?: (msg: string) => void): void {
+  if (!account?.dir) return
+  ensureIsolatedKeychain(account.dir)
+  if (!account.systemHome) {
+    readAccountCredential(accountTokenFilePath(account, account.dir), log)
+  }
+}
+
 /**
  * Spawn the child under the held slot. Installs the line callback (parser feed
  * + tool watchdog + first-event hand-off), registers the run for steer
@@ -118,7 +128,7 @@ export async function startAttemptProcess(
   // Only SECONDARY pool accounts get an isolated HOME. The primary account
   // rides the real system HOME (agy 1.1.15 keeps credentials in the macOS
   // Keychain); injecting HOME there signs agy out.
-  if (account && account.dir) ensureIsolatedKeychain(account.dir)
+  prepareIsolatedAccountHome(account, deps.log)
   // Snapshot agy's per-run log set BEFORE spawning so evidence found after the
   // run can be attributed to THIS run (each invocation writes a fresh
   // cli-*.log). Only this log separates a genuine sign-out from a keyring

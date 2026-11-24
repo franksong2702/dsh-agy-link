@@ -272,6 +272,9 @@ export function createHostServices(ctx: Context, entryConfig: Record<string, unk
     notifyPicker()
     void catalog.forceRefreshAndNotify(newActiveId).catch(() => undefined)
   }
+  pool.onAccountRemoved = (removedId: string) => {
+    acpPool.evictAccount(removedId, true)
+  }
 
   const bridgeState: { bridge: McpBridge | null; restores: Array<() => void> } = { bridge: null, restores: [] }
   const ecosystem = new EcosystemService({ pool, getConfig, log })

@@ -20,6 +20,8 @@ import { StreamJsonParser } from '../../host/parser.ts'
 import type { RunRecording } from '../../host/recording.ts'
 import { resolveModelSlug } from '../../host/models.ts'
 import { ensureIsolatedKeychain, type RunOutcome } from '../../host/runner.ts'
+import { readAccountCredential } from '../../domain/credentials/backup.ts'
+import { accountTokenFilePath } from '../../domain/credentials/docs.ts'
 import { supportsSshIsolation } from '../../runtime/agy/env.ts'
 import { buildAgyEnv } from '../../runtime/net/account-env.ts'
 import { createAttemptRecorder, type AttemptDeps, type AttemptInput, type AttemptSlot } from '../../provider/attempt.ts'
@@ -292,7 +294,15 @@ async function runAcpPrompt(opts: {
     const msg = err instanceof Error ? err.message : String(err)
     const errText = roundStderr()
     const logText = roundLog()
-    const rawErrText = [msg, errText, liveQf?.rawErrorText].filter(Boolean).join(' ').trim()
+    const rawErrParts: string[] = []
+    let accLower = ''
+    for (const part of [msg, errText, liveQf?.rawErrorText]) {
+      const text = part?.trim()
+      if (!text || accLower.includes(text.toLowerCase())) continue
+      rawErrParts.push(text)
+      accLower = accLower ? `${accLower} ${text.toLowerCase()}` : text.toLowerCase()
+    }
+    const rawErrText = rawErrParts.join(' ')
     // A quota-triggered kill is not a timeout and not the user aborting: its
     // classification comes from the quota evidence, not from the error text.
     const timedOut = liveQf === null && /timed out/i.test(msg)
@@ -378,7 +388,12 @@ export async function runAcpAttempt(
     return settleEarlyAbort(deps, input, slot, input.binding?.conversationId ?? null, 'request aborted before ACP session opened')
   }
 
-  if (account && account.dir) ensureIsolatedKeychain(account.dir)
+  if (account && account.dir) {
+    ensureIsolatedKeychain(account.dir)
+    if (!account.systemHome) {
+      readAccountCredential(accountTokenFilePath(account, account.dir), deps.log)
+    }
+  }
   const env = buildAgyEnv({
     ...(account === undefined ? {} : { account }),
     cfg,
@@ -453,6 +468,9 @@ export async function runAcpAttempt(
         deps.log?.(`${msg} — refusing to run on the wrong account`)
         pool.discardProcess(proc)
         return null
+      }
+      if (proc.sessionCount === 0 || !proc.isAlive() || looksLikeAuthFailure(msg)) {
+        pool.discardProcess(proc)
       }
       deps.log?.(`acp pre-stream failure (${msg}) — falling back to CLI -p transport`)
       return null

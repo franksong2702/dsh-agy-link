@@ -276,6 +276,21 @@ export async function* dispatchCredentialSlot(
   return createAttemptSlot(release, slotLease, deps.log)
 }
 
+/** Join error fragments while dropping exact/substring duplicates already captured. */
+function joinUniqueErrParts(parts: readonly (string | undefined)[]): string {
+  const out: string[] = []
+  let accLower = ''
+  for (const raw of parts) {
+    const text = raw?.trim()
+    if (!text) continue
+    const lower = text.toLowerCase()
+    if (accLower.includes(lower)) continue
+    out.push(text)
+    accLower = accLower ? `${accLower} ${lower}` : lower
+  }
+  return out.join(' ')
+}
+
 /** Evidence + failure for one settled run (pure classification inputs). */
 function classifyRun(input: {
   cfg: PluginConfig
@@ -313,15 +328,13 @@ function classifyRun(input: {
       : ''
   // Error classification scans ONLY stderr, result error fields, non-consumable
   // error responses, live quota triggers, and narrow errorreport/session log lines.
-  const rawErrText = [
+  const rawErrText = joinUniqueErrParts([
     outcome.stderrTail,
     parser.stats.lastResultError,
     !consumable && r && (!r.ok || zeroUsageTos) ? (r.error ?? r.response) : '',
     liveQuota ? quotaFailover.rawErrorText : '',
     logQuotaHint,
-  ]
-    .filter(Boolean)
-    .join(' ')
+  ])
   const isRateLimit = liveQuota || looksLikeRateLimit(rawErrText)
   const keyringJitter = looksLikeAuthVerificationJitter(runLogText)
   const transportFailure = isTransportFailure({

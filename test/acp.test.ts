@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
@@ -565,5 +565,128 @@ test('runAcpAttempt streams happy path, falls back cleanly on pre-stream failure
     badPool.dispose()
     crashPool.dispose()
     rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 30 })
+  }
+})
+
+test('runAcpAttempt discards unauthenticated/fresh ACP process on pre-stream failure and restores .bak token', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'agy-acp-prestream-'))
+  const accDir = join(dir, 'acc-isolated')
+  const cliDir = join(accDir, '.gemini', 'antigravity-cli')
+  mkdirSync(cliDir, { recursive: true })
+  const tokenFile = join(cliDir, 'antigravity-oauth-token')
+  const validToken = JSON.stringify({ token: { access_token: 'at', refresh_token: 'rt-123' }, auth_method: 'consumer' })
+  writeFileSync(tokenFile + '.bak', validToken, 'utf8')
+
+  let closed = 0
+  let tokenRestoredBeforeOpen = false
+  const badPool = new AcpSessionPool({
+    bin: () => '/nonexistent/agy',
+    cfg: () => ({ ...defaultConfig(), transport: 'acp' }),
+    createProcess: () => ({
+      isAlive: () => true,
+      sessionCount: 0,
+      stderr: '',
+      lastUsedAt: Date.now(),
+      once: () => {},
+      close: () => { closed++ },
+      openSession: async () => {
+        tokenRestoredBeforeOpen = existsSync(tokenFile)
+        throw new Error('ACP request session/new failed: authentication required')
+      },
+    } as unknown as AcpProcess),
+  })
+
+  const store = new SessionStore(join(dir, 'sessions.json'))
+  const deps: AttemptDeps = {
+    acquire: async () => () => {},
+    runs: new RunRegistry(),
+    store,
+    clearInFlightPrompt: () => {},
+    registerActiveRun: () => {},
+    unregisterActiveRun: () => {},
+    isSuperseded: () => false,
+    noteNetworkFailure: () => 0,
+    clearNetworkStreak: () => {},
+    dropFailoverBudget: () => {},
+    clearRateLimitFailover: () => {},
+    sharesSingleEgress: () => true,
+    lastAccountSpawnTime: new Map(),
+    minSpawnIntervalMs: 0,
+  }
+
+  try {
+    const res = await runAcpAttempt(
+      badPool,
+      deps,
+      {
+        cfg: { ...defaultConfig(), transport: 'acp', permissionMode: 'auto' },
+        bin: '/nonexistent/agy',
+        permissionMode: 'auto',
+        sessionKey: 'sess-prestream-auth',
+        workspaceRoot: dir,
+        isAux: false,
+        account: { id: 'acc-1', alias: 'Isolated', dir: accDir, enabled: true, createdAt: 1, cooldowns: {}, quotas: {} },
+        prompt: 'hi',
+        model: 'gemini-4-carbon',
+        activeModel: 'gemini-4-carbon',
+        effort: undefined,
+        addDirs: [],
+        persistBinding: false,
+        binding: undefined,
+        messages: [{ role: 'user', content: [{ type: 'text', text: 'hi' }] } as unknown as Message],
+        newlySentImageIds: [],
+        sessionAccountKey: 'sess-prestream-auth:acc-1',
+        family: 'google',
+        signal: undefined,
+        agyOnEvent: undefined,
+        sandbox: false,
+        agent: '',
+      },
+      { releaseOnce: () => {}, armHandoff: () => null },
+    )
+    assert.equal(res, null)
+    assert.equal(tokenRestoredBeforeOpen, true, 'missing isolated token must be restored from .bak before ACP openSession')
+    assert.equal(closed, 1, 'failed fresh/unauthenticated ACP process must be discarded immediately')
+    assert.equal(badPool.status().activeProcesses, 0, 'discarded process must be removed from the pool')
+  } finally {
+    badPool.dispose()
+    rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 30 })
+  }
+})
+
+test('AcpSessionPool.evictAccount force-closes matching active and draining processes without touching siblings', () => {
+  const closedIds: string[] = []
+  const pool = new AcpSessionPool({
+    bin: () => '/bin/true',
+    cfg: () => defaultConfig(),
+    createProcess: (o) => {
+      const tag = String(o.env?.TEST_ACC ?? 'unknown')
+      const open = new Set<string>([`sid-${tag}`])
+      return {
+        isAlive: () => true,
+        sessionCount: 1,
+        stderr: '',
+        lastUsedAt: Date.now(),
+        hasOpenSession: (sid: string) => open.has(sid),
+        once: () => {},
+        close: () => { closedIds.push(tag) },
+      } as unknown as AcpProcess
+    },
+  })
+  try {
+    pool.acquireProcess({ bin: '/bin/true', cwd: '.', accountId: 'acc-del', mode: 'auto', sandbox: false, agent: '', env: { TEST_ACC: 'del' } })
+    pool.acquireProcess({ bin: '/bin/true', cwd: '.', accountId: 'acc-keep', mode: 'auto', sandbox: false, agent: '', env: { TEST_ACC: 'keep' } })
+    const release = pool.retainSession('sid-del', 'dsh-1')
+    // Non-force evict moves retained session into draining; force evict closes it immediately.
+    assert.equal(pool.evictAccount('acc-del', false), 1)
+    assert.equal(pool.status().drainingProcesses, 1)
+    assert.deepEqual(closedIds, [])
+    assert.equal(pool.evictAccount('acc-del', true), 1)
+    assert.equal(pool.status().drainingProcesses, 0)
+    assert.equal(pool.status().activeProcesses, 1)
+    assert.deepEqual(closedIds, ['del'])
+    release()
+  } finally {
+    pool.dispose()
   }
 })
