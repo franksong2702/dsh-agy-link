@@ -228,23 +228,25 @@ export class AcpSessionPool {
     return proc
   }
 
-  /** Oldest process first, but idle (unretained) ones take priority over retained. */
+  /** Oldest process first, preferring idle over retained, and never killing an active turn. */
   private pickCapacityVictim(): string | null {
     let oldestFree: string | null = null
     let oldestFreeAt = Infinity
-    let oldestAny: string | null = null
-    let oldestAnyAt = Infinity
+    let oldestRetained: string | null = null
+    let oldestRetainedAt = Infinity
     for (const [k, p] of this.procs) {
-      if (p.lastUsedAt < oldestAnyAt) {
-        oldestAnyAt = p.lastUsedAt
-        oldestAny = k
-      }
-      if (!this.hasRetainedSession(p) && p.lastUsedAt < oldestFreeAt) {
-        oldestFreeAt = p.lastUsedAt
-        oldestFree = k
+      if (this.isBusy(p)) continue
+      if (!this.hasRetainedSession(p)) {
+        if (p.lastUsedAt < oldestFreeAt) {
+          oldestFreeAt = p.lastUsedAt
+          oldestFree = k
+        }
+      } else if (p.lastUsedAt < oldestRetainedAt) {
+        oldestRetainedAt = p.lastUsedAt
+        oldestRetained = k
       }
     }
-    return oldestFree ?? oldestAny
+    return oldestFree ?? oldestRetained
   }
 
   /**
@@ -377,6 +379,11 @@ export class AcpSessionPool {
     }
   }
 
+  private isBusy(proc: AcpProcess): boolean {
+    const fn = (proc as unknown as { hasInFlightRequests?: () => boolean }).hasInFlightRequests
+    return typeof fn === 'function' && fn.call(proc)
+  }
+
   private hasRetainedSession(proc: AcpProcess): boolean {
     if (this.retainedSessions.size === 0) return false
     const fn = (proc as unknown as { hasOpenSession?: (sid: string) => boolean }).hasOpenSession
@@ -423,7 +430,7 @@ export class AcpSessionPool {
         this.draining.delete(id)
         continue
       }
-      if (!this.hasRetainedSession(entry.proc)) {
+      if (!this.hasRetainedSession(entry.proc) && !this.isBusy(entry.proc)) {
         this.draining.delete(id)
         const targets = entry.sessions
         this.closeProc(entry.proc, false)
@@ -458,7 +465,7 @@ export class AcpSessionPool {
   evictIdle(now = Date.now()): number {
     let evicted = 0
     for (const [k, p] of [...this.procs.entries()]) {
-      if (!p.isAlive() || (now - p.lastUsedAt > this.idleTtlMs && !this.hasRetainedSession(p))) {
+      if (!p.isAlive() || (now - p.lastUsedAt > this.idleTtlMs && !this.hasRetainedSession(p) && !this.isBusy(p))) {
         this.procs.delete(k)
         this.closeProc(p, false)
         evicted++

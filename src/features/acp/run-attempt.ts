@@ -84,7 +84,9 @@ export function shouldSelfHealAcpResult(
  * output" instead of showing the user a fake answer.
  */
 const AGY_INFRA_BANNER =
-  /(failed to construct executor|plan model not specified|failed to fetch user info|proxyconnect|failed to construct (?:the )?executor)/i
+  /(failed to construct (?:the )?executor|plan model not specified|failed to fetch user info|proxyconnect)/i
+const AGY_TRANSIENT_STATUS_BANNER =
+  /^⚠\s*(?:UNAUTHENTICATED\s*\(code 401\)|UNAVAILABLE\s*\(code 503\)|DEADLINE_EXCEEDED\s*\(code 504\))/i
 
 export function isAgyFailureBanner(text: string): boolean {
   const body = text.trim()
@@ -94,7 +96,7 @@ export function isAgyFailureBanner(text: string): boolean {
   // legitimate one-line answers such as "⚠ 端口 8080 已被占用，请先停掉旧服务。"
   // and turned a good reply into a discarded process plus a CLI re-run.
   const lines = body.split('\n').filter((l) => l.trim() !== '')
-  return lines.length <= 2 && AGY_INFRA_BANNER.test(body)
+  return lines.length <= 2 && (AGY_INFRA_BANNER.test(body) || AGY_TRANSIENT_STATUS_BANNER.test(body))
 }
 
 /** Drive one prompt and classify what happened. Never settles, never cleans up. */
@@ -118,6 +120,7 @@ async function runAcpPrompt(opts: {
   let sawText = false
   let sawThinking = false
   let sawTools = false
+  let trailingFailureBanner: string | null = null
   const stderrOffset = proc.stderrOffset()
   const logFile = proc.logFilePath
   const logOffset = logSize(logFile)
@@ -200,17 +203,23 @@ async function runAcpPrompt(opts: {
             flushTranscriptUsage()
           }
           for (const ev of acpUpdateToAgyEvents(sid, update, streamState)) {
-            if (!sawRealOutput && ev.kind !== 'init' && !isAgyFailureBanner(streamState.accumulatedText)) {
+            const isBannerChunk = ev.kind === 'step' && ev.stepKind === 'text' && isAgyFailureBanner(ev.text)
+            if (isBannerChunk) {
+              trailingFailureBanner = ev.text.trim()
+            } else if (ev.kind !== 'init') {
+              trailingFailureBanner = null
+            }
+            if (!sawRealOutput && ev.kind !== 'init' && !isBannerChunk && !isAgyFailureBanner(streamState.accumulatedText)) {
               sawRealOutput = true
               onFirstOutput?.()
             }
             emittedAny = true
             if (ev.kind === 'step') {
-              if (ev.stepKind === 'text' && ev.text.trim() !== '') sawText = true
+              if (ev.stepKind === 'text' && ev.text.trim() !== '' && !isBannerChunk) sawText = true
               else if (ev.stepKind === 'thinking' && ev.text.trim() !== '') sawThinking = true
               else if (ev.stepKind === 'tool') sawTools = true
             }
-            recorder.rec.append(ev)
+            if (!isBannerChunk) recorder.rec.append(ev)
             input.agyOnEvent?.(ev)
             reportDirectToolQuota(quotaCtrl, ev)
           }
@@ -278,6 +287,9 @@ async function runAcpPrompt(opts: {
       }
       throw new Error(`ACP prompt returned an empty turn: ${firstLine(textOnly) || 'agy produced no output for this request'}`)
     }
+    if (trailingFailureBanner !== null) {
+      throw new Error(`ACP prompt ended with upstream error banner: ${firstLine(trailingFailureBanner)}`)
+    }
     return {
       failure: null,
       durationMs: Date.now() - startedAt,
@@ -314,7 +326,7 @@ async function runAcpPrompt(opts: {
       aborted,
       capped: false,
       stdout: '',
-      stderrTail: errText,
+      stderrTail: errText !== '' ? errText : msg.trim(),
       durationMs: Date.now() - startedAt,
     }
     const networkStreak = isTransportFailure({

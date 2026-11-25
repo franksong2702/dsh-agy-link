@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.6.66-dsh.session.3 (2026-11-25)
+
+- **Prevent `AcpSessionPool` from killing actively-streaming long turns (`acp/client.ts`, `acp/pool.ts`)**: refresh `AcpProcess.lastUsedAt` on every incoming JSON-RPC frame (`session/update`, responses, server requests), track active in-flight prompts/RPCs via `hasInFlightRequests()`, and guard `evictIdle()`, `pickCapacityVictim()`, and `closeFinishedDrains()` so live >15-minute turns are never reaped mid-flight.
+- **Break `PROCESS_EXIT` / `TIMEOUT` / `INVALID_OUTPUT` continuation dead-replay loop (`adapter.ts`)**: forget settled continuation recordings that died with a transient retryable error instead of re-driving the dead recording on every retry until DSH exhausts `maxRetries`; retries now spawn a fresh run on the same account without rotating accounts.
+- **Preserve ACP exit diagnostics (`acp/client.ts`, `acp/run-attempt.ts`)**: pass the caught ACP error message (`agy acp exited (code=..., signal=...)`) into `outcome.stderrTail` when stderr is empty, instead of collapsing failures to an opaque `agy exited with code 1`.
+- **Intercept transient `⚠ UNAUTHENTICATED (code 401)` / `503` / `504` ACP banners (`acp/run-attempt.ts`)**: recognize leading agy upstream status banners (such as hourly OAuth token-refresh race 401s) as retryable failures instead of settling them as fake completed model replies, without falsely flagging the account `authRequired`.
+
 ## 0.6.66-dsh.session.2 (2026-11-23)
 
 - **Fix genuine sign-outs misclassified as `NETWORK` (`failures.ts`)**: removed bare `silent auth failed` from `looksLikeNetworkError()`, which matched every real sign-out `cli-*.log` (`Print mode: silent auth failed`), mislabeled `AUTH` as `NETWORK`, suppressed account rotation under shared egress, and prevented `noteAuthFailure`.

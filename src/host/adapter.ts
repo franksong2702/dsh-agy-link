@@ -279,7 +279,10 @@ export class AgyAdapter extends LlmAdapter {
       const deadFailure = rec !== undefined && rec.isSettled ? rec.failureInfo : null
       const mirrorLive = policy.mirrorTools && hasToolSupport && (this.deps.isMirrorToolAvailable?.(sessionKey) ?? true)
       const deadNoResult = rec !== undefined && rec.isSettled && deadFailure === null && !rec.hasFinishableEventFrom(continuation.eventIndex + 1, mirrorLive)
-      if (rec !== undefined && !deadNoResult && !(deadFailure !== null && this.claimFailover(sessionKey, deadFailure.code))) {
+      const deadTransient =
+        deadFailure !== null &&
+        (deadFailure.code === Err.PROCESS_EXIT || deadFailure.code === Err.TIMEOUT || deadFailure.code === Err.INVALID_OUTPUT)
+      if (rec !== undefined && !deadNoResult && !deadTransient && !(deadFailure !== null && this.claimFailover(sessionKey, deadFailure.code))) {
         yield* driveSpanImpl(this.deps, rec, continuation.eventIndex + 1, policy.mirrorTools && hasToolSupport, isCodeMode, goalContext, supportsGoalUpdate, supportsPlanExit, options.signal, undefined, false, sessionKey)
         return
       }
@@ -290,7 +293,11 @@ export class AgyAdapter extends LlmAdapter {
           deadNoResult
             ? 'agy run ' + continuation.runId + ' settled without a consumable result — retrying this step instead of replaying it'
             : 'agy run ' + continuation.runId + ' settled in ' + (deadFailure?.code ?? '') + ' — retrying this step instead of replaying it'
-              + (deadFailure?.code === Err.NETWORK && this.sharesSingleEgress() ? ' on the same account (shared egress)' : ' on another account'),
+              + (deadTransient
+                ? ' on the same account'
+                : deadFailure?.code === Err.NETWORK && this.sharesSingleEgress()
+                  ? ' on the same account (shared egress)'
+                  : ' on another account'),
         )
       } else {
         this.warnOnce(

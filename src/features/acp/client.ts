@@ -107,6 +107,7 @@ export class AcpProcess extends EventEmitter {
   private supportsInlineImages = false
   private readonly rebuiltSessions = new Set<string>()
   private initPromise: Promise<Record<string, unknown>> | null = null
+  private activePrompts = 0
   lastUsedAt = Date.now()
 
   constructor(private readonly opts: AcpProcessOptions) {
@@ -114,6 +115,14 @@ export class AcpProcess extends EventEmitter {
   }
 
   isAlive(): boolean { return this.alive && this.child !== null }
+  /** True while a turn prompt or bounded JSON-RPC call is actively in flight. */
+  hasInFlightRequests(): boolean {
+    if (this.activePrompts > 0) return true
+    for (const p of this.pending.values()) {
+      if (p.timer !== undefined) return true
+    }
+    return false
+  }
   get sessionCount(): number { return this.openSessions.size }
   /** Tail of the process stderr (diagnostics / crash messages). */
   get stderr(): string { return this.stderrBuffer.slice(-4096) }
@@ -224,7 +233,8 @@ export class AcpProcess extends EventEmitter {
       this.appendStderr(errDec.flush())
       this.alive = false
       this.child = null
-      const err = new Error(`agy acp exited (code=${String(code)}, signal=${String(sig)}): ${this.stderr.slice(-240)}`)
+      const tail = this.stderr.slice(-240).trim()
+      const err = new Error(`agy acp exited (code=${String(code)}, signal=${String(sig)})${tail !== '' ? `: ${tail}` : ''}`)
       for (const [, p] of this.pending) {
         if (p.timer) clearTimeout(p.timer)
         p.reject(err)
@@ -258,6 +268,7 @@ export class AcpProcess extends EventEmitter {
     } catch {
       return
     }
+    this.lastUsedAt = Date.now()
     if ((typeof msg.id === 'number' || typeof msg.id === 'string') && typeof msg.method === 'string') {
       this.handleServerRequest(msg.id, msg.method, (msg.params ?? {}) as Record<string, unknown>)
       return
@@ -519,7 +530,14 @@ export class AcpProcess extends EventEmitter {
 
   async prompt(opts: AcpPromptOptions): Promise<Record<string, unknown>> {
     const effectiveOpts = this.supportsInlineImages ? opts : { ...opts, images: undefined }
-    return runAcpTurn(this, effectiveOpts)
+    this.activePrompts += 1
+    this.lastUsedAt = Date.now()
+    try {
+      return await runAcpTurn(this, effectiveOpts)
+    } finally {
+      this.activePrompts = Math.max(0, this.activePrompts - 1)
+      this.lastUsedAt = Date.now()
+    }
   }
 
   /**
