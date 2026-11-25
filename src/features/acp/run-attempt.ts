@@ -406,10 +406,12 @@ export async function runAcpAttempt(
       readAccountCredential(accountTokenFilePath(account, account.dir), deps.log)
     }
   }
+  const mcpSessionId = !input.isAux && sessionKey !== '' ? sessionKey : ''
+  const poolSessionKey = input.isAux ? '__aux__' : sessionKey
   const env = buildAgyEnv({
     ...(account === undefined ? {} : { account }),
     cfg,
-    ...(sessionKey === '' ? {} : { sessionId: sessionKey }),
+    ...(mcpSessionId === '' ? {} : { sessionId: mcpSessionId }),
     telemetryFlags: cfg.disableTelemetry,
   })
   deps.cleanReviewRegistry?.(env)
@@ -432,6 +434,7 @@ export async function runAcpAttempt(
         cwd: workspaceRoot,
         env,
         ...(account ? { accountId: account.id } : {}),
+        ...(poolSessionKey !== '' ? { sessionKey: poolSessionKey } : {}),
         mode: input.permissionMode,
         sandbox: input.sandbox ?? cfg.sandbox,
         agent: (input.agent ?? cfg.agent).trim(),

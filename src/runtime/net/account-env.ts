@@ -58,6 +58,7 @@ export interface BuildAgyEnvWithProxyInput {
 export function buildAgyEnvWithProxy(input: BuildAgyEnvWithProxyInput): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = { ...(input.base ?? process.env) }
   if (input.sessionId !== undefined && input.sessionId !== '') env.DSH_MCP_SESSION = input.sessionId
+  else delete env.DSH_MCP_SESSION
   if (input.account?.dir !== undefined && input.account.dir !== '') {
     Object.assign(env, isolatedHomeEnv(input.account.dir))
   }

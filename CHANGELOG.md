@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.6.66-dsh.session.4 (2026-11-25)
+
+- **Isolate persistent `agy acp` processes per DSH session (`acp/pool.ts`, `acp/run-attempt.ts`)**: include `sessionKey` in `AcpSessionPool.keyFor()` (with auxiliary one-shot calls sharing a dedicated `__aux__` slot without `DSH_MCP_SESSION`) and raise the default `maxProcesses` from `4` to `8`. Previously, multiple concurrent DSH sessions shared one pooled `agy acp` process whose `dsh-tools-<port>` (`bridge.mjs`) MCP server permanently froze `DSH_MCP_SESSION` to whichever session spawned the process first, causing `present` deliverables/artifacts (and other session-scoped DSH tools) from Session B to land inside Session A.
+
 ## 0.6.66-dsh.session.3 (2026-11-25)
 
 - **Prevent `AcpSessionPool` from killing actively-streaming long turns (`acp/client.ts`, `acp/pool.ts`)**: refresh `AcpProcess.lastUsedAt` on every incoming JSON-RPC frame (`session/update`, responses, server requests), track active in-flight prompts/RPCs via `hasInFlightRequests()`, and guard `evictIdle()`, `pickCapacityVictim()`, and `closeFinishedDrains()` so live >15-minute turns are never reaped mid-flight.

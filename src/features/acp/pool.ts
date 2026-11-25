@@ -96,7 +96,7 @@ export class AcpSessionPool {
   private lastSlotRecoveryAt: number | null = null
 
   constructor(private readonly opts: AcpPoolOptions) {
-    this.maxProcesses = opts.maxProcesses ?? 4
+    this.maxProcesses = opts.maxProcesses ?? 8
     this.idleTtlMs = opts.idleTtlMs ?? 15 * 60_000
   }
 
@@ -122,8 +122,9 @@ export class AcpSessionPool {
     }
   }
 
-  private keyFor(opts: { accountId?: string; mode: PermissionMode; sandbox: boolean; agent: string }): string {
-    return `${opts.accountId || 'primary'}|${opts.mode}|${opts.sandbox ? '1' : '0'}|${opts.agent}`
+  private keyFor(opts: { accountId?: string; sessionKey?: string; mode: PermissionMode; sandbox: boolean; agent: string }): string {
+    const scope = opts.sessionKey ? `|${opts.sessionKey}` : ''
+    return `${opts.accountId || 'primary'}|${opts.mode}|${opts.sandbox ? '1' : '0'}|${opts.agent}${scope}`
   }
 
   /** Grace window for draining: the same budget background tasks get to finish. */
@@ -168,6 +169,8 @@ export class AcpSessionPool {
     cwd: string
     env?: NodeJS.ProcessEnv
     accountId?: string
+    /** DSH session scope: isolates per-process DSH_MCP_SESSION / dsh-tools bridges across sessions. */
+    sessionKey?: string
     mode: PermissionMode
     sandbox: boolean
     agent: string
@@ -284,6 +287,7 @@ export class AcpSessionPool {
     cwd: string
     env?: NodeJS.ProcessEnv
     accountId?: string
+    sessionKey?: string
     mode: PermissionMode
     sandbox: boolean
     agent: string
