@@ -1,6 +1,8 @@
 // Shared host services for dsh-agy-link.
 import type { Context } from '@deepseek-ai/cordis'
 import { join } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { attachAgyReview, removeReviewRegistry } from './agy-review.ts'
 import { writeFileAtomicSync } from '../common/atomic-write.ts'
 import { dshHome, overridesPath, readOverrides, resolveConfig, stateDir } from '../common/config.ts'
 import { PROVIDER_ID, type PluginConfig } from '../common/types.ts'
@@ -138,10 +140,7 @@ export function createHostServices(ctx: Context, entryConfig: Record<string, unk
       respectExternalSignIn: () => getConfig().respectExternalSignIn,
     },
   )
-  // Keep the account actually in use fresh. `recordSuccess`/a switch fires
-  // `onAccountUsed`; we refresh just that account (throttled) instead of waiting
-  // for the next full sweep, so the panel reflects real consumption within
-  // minutes. Fire-and-forget: a quota probe must never delay or fail a turn.
+  // Throttled fire-and-forget per-account quota refresh on active usage.
   const quotaRefresher = new AccountQuotaRefresher(
     async (accountId) => { const acc = pool.getAccount(accountId); if (acc !== undefined) await quota.refreshAccountQuota(acc, false) },
     undefined, undefined, { isBusy: () => adapter !== undefined && adapter.activeRunCount() > 0 },
@@ -163,10 +162,7 @@ export function createHostServices(ctx: Context, entryConfig: Record<string, unk
 
   const effortStore = createEffortUnsupportedStore({ stateDir, notifyPicker, log })
 
-  // Constructed after `effortStore` so the probe can honour (and extend) the
-  // learned `--effort` refusal list: agy rejects the whole invocation when the
-  // flag is not valid for a model, and a warmup that never learns will fail for
-  // that family forever (observed on claude-sonnet-5-5, 2026-11-23).
+  // Constructed after `effortStore` so warmup honours/extends learned --effort refusals.
   const warmup = new WarmupService(
     pool,
     quota,
@@ -332,10 +328,7 @@ export function createHostServices(ctx: Context, entryConfig: Record<string, unk
   })
   const runs = new RunRegistry()
   const webServerPort: { current?: number } = {}
-  // Gate 3: an account switch (or a crashed secondary) can leave the machine-wide
-  // Windows credential slot holding another account's login. Once no run holds it
-  // any more, put the primary back — otherwise the user's next turn silently
-  // authenticates as someone else and spends their quota.
+  // Gate 3: restore primary Windows credential slot once no run holds a secondary account.
   let restoringSlot = false
   const restorePrimarySlot = async (trigger: string): Promise<void> => {
     if (restoringSlot || process.platform !== 'win32') return
@@ -439,6 +432,8 @@ export function createHostServices(ctx: Context, entryConfig: Record<string, unk
   })
 
   let mirrorToolCheck: ((sessionId?: string) => boolean) | undefined = undefined
+  const reviewScript = fileURLToPath(new URL('./bridge.mjs', import.meta.url))
+  const reviewForRequest = attachAgyReview(ctx, reviewScript, log)
 
   adapter = new AgyAdapter({
     enterBridgeStep: options => bridgeState.bridge ? enterHostStep(ctx, bridgeSteps, options, mcpServerKey(bridgeState.bridge.port)) : undefined,
@@ -477,6 +472,8 @@ export function createHostServices(ctx: Context, entryConfig: Record<string, unk
     backgroundObserver: backgroundWakeup,
     appendAcpNotice,
     noteAcpReport: (sessionKey, text, seq) => backgroundWakeup.noteAcpReport(sessionKey, text, seq),
+    reviewForRequest,
+    cleanReviewRegistry: removeReviewRegistry,
     reinstallCredentialSlot: (account) => {
       if (process.platform !== 'win32') return false
       const isPrimary = Boolean(account.systemHome || !account.dir)

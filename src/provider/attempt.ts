@@ -111,6 +111,14 @@ export interface AttemptDeps {
    * credential), which turns an identity mismatch into a hard failure.
    */
   reinstallCredentialSlot?: (account: ManagedAccount) => boolean
+  /** Clean any CLI-only review entry from mcp_config.json before ACP spawns. */
+  cleanReviewRegistry?: (env: NodeJS.ProcessEnv) => void
+}
+
+/** Dual-transport capability hook for dsh-model-review (CLI env + ACP session mcpServers). */
+export interface AttemptReviewHandle {
+  (env: NodeJS.ProcessEnv): Promise<{ env: NodeJS.ProcessEnv; dispose(): void } | undefined>
+  prepareAcp?: (env: NodeJS.ProcessEnv, sessionKey: string) => Promise<readonly Record<string, unknown>[] | undefined>
 }
 
 /** One user-visible ACP channel notice. */
@@ -155,6 +163,7 @@ export interface AttemptInput {
   family: ModelFamily
   signal: AbortSignal | undefined
   agyOnEvent: ((ev: AgyEvent) => void) | undefined
+  prepareReview?: AttemptReviewHandle | undefined
   agent?: string
   agySettings?: string
   jsonSchema?: string

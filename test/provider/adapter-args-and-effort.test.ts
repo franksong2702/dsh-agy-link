@@ -453,3 +453,28 @@ test('purpose:image uses the verbatim bridge prompt, the configured mode and the
     process.env.FAKE_AGY_MODE = 'ok'
   }
 })
+
+test('claude-opus-5-5 and claude-sonnet-5-5 forward explicit --effort to agy', async () => {
+  const argsFile = join(workDir, 'claude55-effort-args.json')
+  const { adapter } = makeAdapter()
+  process.env.FAKE_AGY_MODE = 'ok'
+  process.env.FAKE_AGY_ARGS_FILE = argsFile
+  try {
+    for (const model of ['claude-opus-5-5', 'claude-sonnet-5-5'] as const) {
+      const chunks = await collect(adapter.stream(opts([msg('user', 'hello')], {
+        model,
+        reasoningEffort: 'high' as never,
+        tools: [],
+      })))
+      const finish = chunks[chunks.length - 1] as { type: string; reason: { kind: string } }
+      assert.equal(finish.type, 'finish')
+      assert.equal(finish.reason.kind, 'stop')
+      const argv = JSON.parse(readFileSync(argsFile, 'utf8')) as string[]
+      const idx = argv.indexOf('--effort')
+      assert.ok(idx >= 0, `expected --effort for ${model} in argv: ${JSON.stringify(argv)}`)
+      assert.equal(argv[idx + 1], 'high')
+    }
+  } finally {
+    delete process.env.FAKE_AGY_ARGS_FILE
+  }
+})

@@ -54,6 +54,17 @@ export interface SpawnedAttempt {
   runLogsBefore: AgyLogSnapshot
 }
 
+async function prepareCliReviewGrant(
+  input: AttemptInput,
+  env: NodeJS.ProcessEnv,
+): Promise<{ dispose(): void } | undefined> {
+  if (!input.prepareReview) return undefined
+  const grant = await input.prepareReview(env)
+  if (!grant) return undefined
+  Object.assign(env, grant.env)
+  return grant
+}
+
 /**
  * Spawn the child under the held slot. Installs the line callback (parser feed
  * + tool watchdog + first-event hand-off), registers the run for steer
@@ -68,27 +79,17 @@ export async function startAttemptProcess(
 ): Promise<SpawnedAttempt> {
   const { cfg, account, sessionKey, workspaceRoot } = input
   const signal = input.signal
-  // The acquire→spawn window can be arbitrarily long (all slots busy on long
-  // tool runs). Re-check the signal here: addEventListener on an already-aborted
-  // signal never fires, so the spawn below would run a full turn for a request
-  // nobody is reading any more.
+  // Re-check signal after acquire→spawn wait: an already-aborted listener never fires.
   if (signal?.aborted) {
     slot.releaseOnce()
     throw new LlmError('request aborted before the agy process was spawned', Err.AGY_ERROR)
   }
-  // Only SECONDARY pool accounts get an isolated HOME. The primary account
-  // rides the real system HOME (agy 1.1.15 keeps credentials in the macOS
-  // Keychain); injecting HOME there signs agy out.
+  // Only secondary pool accounts use an isolated HOME (primary rides the real system HOME).
   prepareIsolatedAccountHome(account, deps.log)
-  // Snapshot agy's per-run log set BEFORE spawning so evidence found after the
-  // run can be attributed to THIS run (each invocation writes a fresh
-  // cli-*.log). Only this log separates a genuine sign-out from a keyring
-  // validation that died on the network.
+  // Snapshot per-run cli-*.log files before spawn so post-run auth/network diagnostics match this run.
   const runLogHome = agyHomeDirFor(account)
   const runLogsBefore = snapshotAgyLogs(runLogHome)
-  // One shared precedence + env assembly (runtime/net/account-env.ts). The MCP
-  // session id rides along so the bridge can resolve the calling agent
-  // (issue #55); telemetry flags keep their historical behaviour here.
+  // Assemble shared env with MCP session/route bindings (issue #55).
   const env = buildAgyEnv({
     ...(account === undefined ? {} : { account }),
     cfg,
@@ -100,11 +101,8 @@ export async function startAttemptProcess(
 
   let proc: RunningProcess
   let spawned = false
+  let reviewGrant: { dispose(): void } | undefined
   try {
-    // Per-account burst spacing throttle with randomized jitter (prevents
-    // high-frequency flood to Google endpoints). Suspension point INSIDE the
-    // slot-owning window: a generator abandoned here must still give the slot
-    // back — the finally below owns that.
     // TAT per-account + shared-egress burst spacing throttle (reserves slot
     // synchronously BEFORE await so parallel sessions never wake together).
     if (account) {
@@ -121,6 +119,7 @@ export async function startAttemptProcess(
     // line before startAgyProcess() even returns, and that first line is the
     // proof that agy is past its credential read.
     const slotHandoff = slot.armHandoff()
+    reviewGrant = await prepareCliReviewGrant(input, env)
     const effectiveCwd = input.persistBinding && input.binding?.cwd ? input.binding.cwd : workspaceRoot
     proc = startAgyProcess({
       bin: input.bin,
@@ -151,27 +150,20 @@ export async function startAttemptProcess(
       ),
     })
     spawned = true
+    void proc.outcome.finally(() => reviewGrant?.dispose())
     recorder.attachProcess(proc)
     if (!input.isAux && sessionKey !== '') {
       recorder.rec.requestAbort = () => proc.kill('abort')
       deps.registerActiveRun(sessionKey, recorder.rec)
     }
-    // The abort listener in the runner never fires on an ALREADY-aborted
-    // signal: an abort that arrived while this call queued on the semaphore
-    // (or during the throttle sleep above) would otherwise run a full turn
-    // nobody is reading. Kill immediately so the outcome closure settles this
-    // run as ABORTED and returns the slot.
     if (signal?.aborted) proc.kill('abort')
   } catch (e) {
     slot.releaseOnce()
     deps.clearInFlightPrompt(sessionKey, spawn.prompt)
     throw new LlmError('failed to spawn agy: ' + brief(String(e)), Err.PROCESS_EXIT)
   } finally {
-    // Generator abandoned while suspended inside the try (throttle sleep):
-    // the async outcome closure below was never created, so nothing else would
-    // ever return the concurrency slot. releaseOnce() no-ops when the catch
-    // already released.
     if (!spawned) {
+      reviewGrant?.dispose()
       slot.releaseOnce()
       deps.clearInFlightPrompt(sessionKey, spawn.prompt)
     }

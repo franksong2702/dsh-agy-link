@@ -296,17 +296,8 @@ async function runAcpPrompt(opts: {
     }
     recorder.rec.append(resEv)
     input.agyOnEvent?.(resEv)
-    // An "end_turn" with no event and no text is NOT a successful empty answer:
-    // a broken proxy produces exactly that, with the real cause only in the
-    // agy log. Look there before believing the stopReason.
-    //
-    // The same is true when the only "answer" is agy's own failure banner
-    // ("⚠ failed to construct executor: ..."): agy reports end_turn with that
-    // text when it cannot reach Google, so treating it as a model reply turned a
-    // dead proxy into a green turn. Such a turn carries no model output at all.
-    // A turn that only ran tools is a SUCCESS: the model answered by acting, and
-    // demanding prose from it turned every such turn into a failed attempt (the
-    // old condition used ||, so an empty text half alone was enough to fail).
+    // An end_turn with no real output (only empty text or agy's own failure
+    // banner) is a transport/auth failure, not a reply; tool-only turns succeed.
     const textOnly = streamState.accumulatedText.trim()
     if (!sawRealOutput) {
       const errText = roundStderr()
@@ -386,6 +377,8 @@ export async function runAcpAttempt(
   })
   if (input.bridgeRoute) env.DSH_MCP_ROUTE = input.bridgeRoute
   else delete env.DSH_MCP_ROUTE
+  deps.cleanReviewRegistry?.(env)
+  const mcpServers = await input.prepareReview?.prepareAcp?.(env, sessionKey)
 
   // Persist orchestrator seats into `<home>/.gemini/antigravity-cli/settings.json` (#204).
   let settingsTag: string | undefined
@@ -440,6 +433,7 @@ export async function runAcpAttempt(
         cwd: sessionCwd,
         ...(resumeId ? { resumeId } : {}),
         addDirs: input.addDirs,
+        ...(mcpServers && mcpServers.length > 0 ? { mcpServers } : {}),
         model: resolveModelSlug(input.activeModel || cfg.defaultModel),
         ...(input.effort ? { effort: input.effort } : {}),
         mode: input.permissionMode,
@@ -447,7 +441,10 @@ export async function runAcpAttempt(
       sid = opened.sessionId
       openedStatus = opened.resumeFailed ? 'rebuilt' : opened.status
       if (opened.resumeFailed) {
-        const rebuilt = await rebuildAcpSession({ deps, input, proc, previousSid: sid, workspaceRoot })
+        const rebuilt = await rebuildAcpSession({
+          deps, input, proc, previousSid: sid, workspaceRoot,
+          ...(mcpServers && mcpServers.length > 0 ? { mcpServers } : {}),
+        })
         sid = rebuilt.sid
         prompt = rebuilt.prompt
       }

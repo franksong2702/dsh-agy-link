@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import type { PluginConfig } from './types/config.ts'
 
 type Scope = PluginConfig['mcpBridgeScope']
@@ -13,7 +14,10 @@ const BASIC_TOOLS = new Set([
   'grep_search', 'find_by_name', 'search_files', 'search_file_content', 'run_command', 'execute_command',
 ])
 
-export const INTERNAL_TOOL_NAMES: ReadonlySet<string> = new Set(['agy_ask', 'agy_tool', 'agy_image'])
+export const INTERNAL_TOOL_NAMES: ReadonlySet<string> = new Set([
+  'agy_ask', 'agy_tool', 'agy_image',
+  'dsh_list_models', 'dsh_delegate_model', 'dsh_check_delegation',
+])
 
 export function bridgeAllows(scope: Scope, allowlist: string): (name: string) => boolean {
   const allowed = new Set(allowlist.split(',').map(s => s.trim()).filter(Boolean))
@@ -29,7 +33,11 @@ export function toMcpName(name: string): string {
 export function projectBridgeTools<T extends Tool>(schemas: readonly T[], allows: (name: string) => boolean) {
   const used = new Set<string>()
   return schemas.filter(tool => allows(tool.name)).map(tool => {
-    const base = toMcpName(tool.name)
+    const rawBase = toMcpName(tool.name)
+    // agy 1.5+ enforces <= 64 chars on `mcp_dsh-tools-<port>_<name>` (~20-char prefix).
+    const base = rawBase.length > 42
+      ? rawBase.slice(0, 35) + '_' + createHash('sha1').update(tool.name).digest('hex').slice(0, 6)
+      : rawBase
     let name = base
     for (let i = 2; used.has(name); i++) name = base + '__' + i
     used.add(name)

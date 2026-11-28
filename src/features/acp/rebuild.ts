@@ -25,8 +25,9 @@ export async function rebuildAcpSession(opts: {
   proc: AcpProcess
   previousSid: string
   workspaceRoot: string
+  mcpServers?: readonly Record<string, unknown>[]
 }): Promise<{ sid: string; prompt: string }> {
-  const { deps, input, proc, previousSid, workspaceRoot } = opts
+  const { deps, input, proc, previousSid, workspaceRoot, mcpServers } = opts
   deps.log?.(`acp session ${previousSid} could not be restored — rebuilding with a full history digest`)
   try {
     deps.store.delete(input.sessionAccountKey)
@@ -58,6 +59,7 @@ export async function rebuildAcpSession(opts: {
     const reopened = await proc.openSession({
       cwd: workspaceRoot,
       addDirs: input.addDirs,
+      ...(mcpServers && mcpServers.length > 0 ? { mcpServers } : {}),
       model: resolveModelSlug(input.activeModel || input.cfg.defaultModel),
       ...(input.effort ? { effort: input.effort } : {}),
       mode: input.permissionMode,
