@@ -2,7 +2,7 @@
 import { injectStyles } from './styles.ts';
 import {
   buildMediaUrl,
-  isRemoteUrl,
+  isLocalMediaTarget,
   isVideoFile,
   openInSystem,
   probeMediaError,
@@ -411,6 +411,8 @@ export function openLightbox(src: string, title = 'Image Preview', rawPath?: str
     video.autoplay = true;
     video.loop = true;
     video.playsInline = true;
+    video.setAttribute('playsinline', '');
+    video.setAttribute('webkit-playsinline', '');
 
     let triedCompat = false;
     let currentSrc = src;
@@ -422,7 +424,7 @@ export function openLightbox(src: string, title = 'Image Preview', rawPath?: str
     };
 
     video.onerror = () => {
-      if (!triedCompat && rawPath && !isRemoteUrl(rawPath) && !currentSrc.includes('compat=1')) {
+      if (!triedCompat && rawPath && isLocalMediaTarget(rawPath) && !currentSrc.includes('compat=1')) {
         triedCompat = true;
         currentSrc = buildMediaUrl(rawPath, { compat: true });
         spinnerText.textContent = translateOr('lightbox.transcoding', 'Transcoding video for browser playback…');

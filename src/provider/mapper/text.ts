@@ -13,7 +13,7 @@ export function suffixDelta(prev: string, next: string): string {
 export function rewriteImageMarkdown(text: string, mediaBaseUrl?: string): string {
   if (!mediaBaseUrl || !text) return text
   return text.replace(
-    /!\[(.*?)\]\((file:\/\/\/[^\s)]+|file:\/\/[^\s)]+|[A-Za-z]:[\\/][^\s)]+|\/home\/[^\s)]+|\/mnt\/[a-zA-Z]\/[^\s)]+|\\\\wsl\.localhost\\[^\s)]+)\)/g,
+    /!\[(.*?)\]\((file:\/\/\/[^\s)]+|file:\/\/[^\s)]+|[A-Za-z]:[\\/][^\s)]+|\/(?:home|Users)\/[^\s)]+|\/mnt\/[a-zA-Z]\/[^\s)]+|\\\\wsl\.localhost\\[^\s)]+)\)/g,
     (_match, alt, target) => {
       const cleanTarget = target.trim()
       const mediaUrl = `${mediaBaseUrl}?path=${encodeURIComponent(cleanTarget)}`

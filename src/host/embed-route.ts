@@ -5,9 +5,10 @@
 import { readFileSync, statSync } from 'node:fs'
 import { extname } from 'node:path'
 import {
+  authorizePluginRequest,
   isConfinementAllowed,
-  isCrossOriginBlocked,
   resolveLocalMediaPath,
+  type ConnectionTrustLike,
   type HttpRequestLike,
   type HttpResponseLike,
 } from './media-route.ts'
@@ -90,11 +91,12 @@ export function injectEmbedBridge(html: string, embedId: string): string {
 export function handleEmbedRequest(
   req: HttpRequestLike,
   res: HttpResponseLike,
-  opts: { workspaceRoot?: string; workspaceRoots?: string | readonly string[] } = {},
+  opts: { workspaceRoot?: string; workspaceRoots?: string | readonly string[]; connection?: ConnectionTrustLike } = {},
 ): void {
-  if (isCrossOriginBlocked(req)) {
-    res.writeHead(403, { 'Content-Type': 'text/plain' })
-    res.end('cross-origin embed access denied')
+  const rejection = authorizePluginRequest(req, opts.connection)
+  if (rejection !== undefined) {
+    res.writeHead(rejection, { 'Content-Type': 'text/plain' })
+    res.end(rejection === 401 ? 'authentication required' : 'cross-origin embed access denied')
     return
   }
   let targetPath = ''

@@ -57,9 +57,115 @@ export function getOrigin(): string {
   return '';
 }
 
+const LOOPBACK_PLUGIN_URL_RE = /^https?:\/\/(?:127\.0\.0\.1|localhost|\[::1\])(?::\d+)?(\/plugins\/agy-link\/(?:media|embed|assets)\b.*)$/i;
+const LOOPBACK_ORIGIN_RE = /^https?:\/\/(?:127\.0\.0\.1|localhost|\[::1\])(?::\d+)?$/i;
+const IMAGE_MD_TARGET_RE = /!\[(.*?)\]\((file:\/\/\/[^\s)]+|file:\/\/[^\s)]+|[A-Za-z]:[\\/][^\s)]+|\/(?:home|Users)\/[^\s)]+|\/mnt\/[a-zA-Z]\/[^\s)]+|\\\\wsl\.localhost\\[^\s)]+|https?:\/\/(?:127\.0\.0\.1|localhost|\[::1\])(?::\d+)?\/plugins\/agy-link\/media\?[^\s)]+)\)/g;
+const ALT_FAILURE_PREFIX_RE = /^(?:加载失败|图片加载失败|无法加载|Failed(?:\s+to\s+load)?|Load\s+failed|Error)\s*[·•:：\-]\s*/i;
+
 /** Check if a string is a remote web URL */
 export function isRemoteUrl(url: string): boolean {
   return /^https?:\/\//i.test(url.trim());
+}
+
+/** True when `url` points at a loopback `/plugins/agy-link/(media|embed|assets)` endpoint. */
+export function isLoopbackPluginUrl(url: string): boolean {
+  return LOOPBACK_PLUGIN_URL_RE.test(url.trim());
+}
+
+/** True when `rawPath` is served by this host (local path or loopback `/plugins/agy-link/media` URL). */
+export function isLocalMediaTarget(rawPath: string): boolean {
+  const p = rawPath.trim();
+  return p !== '' && (!isRemoteUrl(p) || isLoopbackPluginUrl(p));
+}
+
+/** Rewrite a loopback `/plugins/agy-link/*` URL to `origin` when running from a remote browser. */
+export function rewritePluginLoopbackUrl(rawUrl: string, origin = getOrigin()): string {
+  const trimmed = rawUrl.trim();
+  const match = LOOPBACK_PLUGIN_URL_RE.exec(trimmed);
+  if (!match) return trimmed;
+  if (!origin || LOOPBACK_ORIGIN_RE.test(origin)) return trimmed;
+  return `${origin.replace(/\/+$/, '')}${match[1]}`;
+}
+
+/** Rewrite any loopback `/plugins/agy-link/*` media/embed DOM URLs to the active remote origin. */
+export function rewriteLoopbackMediaElements(origin = getOrigin()): void {
+  if (typeof document === 'undefined' || !origin || !isRemoteClient()) return;
+  const mediaEls = document.querySelectorAll<HTMLElement>(
+    'img[src*="/plugins/agy-link/"], video[src*="/plugins/agy-link/"], audio[src*="/plugins/agy-link/"], source[src*="/plugins/agy-link/"], iframe[src*="/plugins/agy-link/"]',
+  );
+  for (let i = 0; i < mediaEls.length; i++) {
+    const el = mediaEls[i];
+    if (!el) continue;
+    const rawSrc = el.getAttribute('src') ?? '';
+    const nextSrc = rewritePluginLoopbackUrl(rawSrc, origin);
+    if (nextSrc !== rawSrc) {
+      el.setAttribute('src', nextSrc);
+      el.dataset.agyOriginRewritten = 'true';
+    }
+  }
+  const links = document.querySelectorAll<HTMLAnchorElement>('a[href*="/plugins/agy-link/"]');
+  for (let i = 0; i < links.length; i++) {
+    const a = links[i];
+    if (!a) continue;
+    const rawHref = a.getAttribute('href') ?? '';
+    const nextHref = rewritePluginLoopbackUrl(rawHref, origin);
+    if (nextHref !== rawHref) {
+      a.setAttribute('href', nextHref);
+      a.dataset.agyOriginRewritten = 'true';
+    }
+  }
+}
+
+/** Extract the underlying local path from a `/plugins/agy-link/media?path=...` URL if present. */
+export function extractPluginMediaPath(urlOrPath: string): string {
+  const trimmed = urlOrPath.trim();
+  if (!trimmed.includes('/plugins/agy-link/media')) return trimmed;
+  try {
+    const u = new URL(trimmed, 'http://localhost');
+    if (u.pathname === '/plugins/agy-link/media') {
+      const inner = u.searchParams.get('path') ?? u.searchParams.get('url');
+      if (inner && inner.trim() !== '') return inner.trim();
+    }
+  } catch {
+    // keep raw string
+  }
+  return trimmed;
+}
+
+export interface MarkdownImageMatch {
+  alt: string;
+  target: string;
+}
+
+/** Extract local-file and loopback plugin media markdown image references. */
+export function extractImageMarkdownMatches(mdText: string): MarkdownImageMatch[] {
+  const matches: MarkdownImageMatch[] = [];
+  if (!mdText) return matches;
+  IMAGE_MD_TARGET_RE.lastIndex = 0;
+  let m: RegExpExecArray | null;
+  while ((m = IMAGE_MD_TARGET_RE.exec(mdText)) !== null) {
+    matches.push({ alt: m[1] ?? '', target: m[2] ?? '' });
+  }
+  return matches;
+}
+
+/** Match an `_imageAlt_` fallback span (including DSH's `加载失败 · <alt>` prefix) to its markdown image. */
+export function matchAltSpanToImage(
+  rawAltText: string,
+  matches: readonly MarkdownImageMatch[],
+  index: number,
+): { match: MarkdownImageMatch; displayAlt: string } | null {
+  const trimmed = rawAltText.trim();
+  const stripped = trimmed.replace(ALT_FAILURE_PREFIX_RE, '').trim();
+  const match =
+    matches.find((im) => {
+      const candidate = im.alt.trim();
+      return candidate !== '' && (candidate === trimmed || candidate === stripped);
+    }) ??
+    matches[index];
+  if (!match) return null;
+  const displayAlt = stripped || match.alt.trim() || trimmed;
+  return { match, displayAlt };
 }
 
 export interface MediaUrlOptions {
@@ -71,9 +177,22 @@ export interface MediaUrlOptions {
   raw?: boolean;
 }
 
-/** Build media URL from path */
+/** Build media URL from path (also rewrites loopback `/plugins/agy-link/media` URLs for remote clients). */
 export function buildMediaUrl(rawPath: string, opts?: MediaUrlOptions): string {
   const p = rawPath.trim();
+  if (isLoopbackPluginUrl(p)) {
+    const rewritten = rewritePluginLoopbackUrl(p);
+    if (!opts?.compat && !opts?.download && !opts?.raw) return rewritten;
+    try {
+      const u = new URL(rewritten);
+      if (opts.compat) u.searchParams.set('compat', '1');
+      if (opts.download) u.searchParams.set('download', '1');
+      if (opts.raw) u.searchParams.set('raw', '1');
+      return u.toString();
+    } catch {
+      return rewritten;
+    }
+  }
   if (isRemoteUrl(p)) return p;
   const origin = getOrigin();
   const params = [`path=${encodeURIComponent(p)}`];
@@ -86,21 +205,21 @@ export function buildMediaUrl(rawPath: string, opts?: MediaUrlOptions): string {
 /** Check if a URL or path is an image */
 export function isImageFile(pathOrUrl: string): boolean {
   if (!pathOrUrl || typeof pathOrUrl !== 'string') return false;
-  const clean = pathOrUrl.split(/[?#]/)[0] ?? '';
+  const clean = extractPluginMediaPath(pathOrUrl).split(/[?#]/)[0] ?? '';
   return /\.(png|jpe?g|webp|gif|svg|bmp|ico|avif|tiff?|heic|heif)$/i.test(clean);
 }
 
 /** Check if a URL or path is a video */
 export function isVideoFile(pathOrUrl: string): boolean {
   if (!pathOrUrl || typeof pathOrUrl !== 'string') return false;
-  const clean = pathOrUrl.split(/[?#]/)[0] ?? '';
+  const clean = extractPluginMediaPath(pathOrUrl).split(/[?#]/)[0] ?? '';
   return /\.(mp4|m4v|webm|mov|mkv|ogv|avi|flv|wmv)$/i.test(clean);
 }
 
 /** Check if a URL or path is an audio file */
 export function isAudioFile(pathOrUrl: string): boolean {
   if (!pathOrUrl || typeof pathOrUrl !== 'string') return false;
-  const clean = pathOrUrl.split(/[?#]/)[0] ?? '';
+  const clean = extractPluginMediaPath(pathOrUrl).split(/[?#]/)[0] ?? '';
   return /\.(mp3|wav|ogg|m4a|aac|flac|opus)$/i.test(clean);
 }
 
@@ -129,7 +248,8 @@ export function triggerBrowserDownload(rawPath: string, fileName?: string): void
   if (typeof document === 'undefined' || !rawPath.trim()) return;
   const a = document.createElement('a');
   a.href = buildMediaUrl(rawPath, { download: true });
-  const inferred = fileName || rawPath.split(/[?#]/)[0]?.split(/[/\\]/).pop() || 'download';
+  const effectivePath = extractPluginMediaPath(rawPath);
+  const inferred = fileName || effectivePath.split(/[?#]/)[0]?.split(/[/\\]/).pop() || 'download';
   a.download = inferred;
   a.rel = 'noopener';
   a.style.display = 'none';

@@ -1,5 +1,27 @@
 # Changelog
 
+## 0.6.113-dsh.session.1 (2026-11-28)
+
+### English
+
+- **Rebase onto upstream `v0.6.113`:** Incorporates all three merged upstream PRs (#237 auth sign-out classification, #238 transient 401/503/504 ACP banner interception, #239 account deletion ACP eviction and `.bak` token heal), native DSH right-sidebar video/audio/TIFF/HEIC previews, Cloudflare Tunnel `connection.requestRejection` auth + RFC 9110 Range/HEAD/ETag streaming + FFmpeg compat transcoding, and native `ask_question` card integration.
+- **Preserved custom capabilities:** Dual CLI+ACP `dsh-model-review` private IPC bridge, Claude 5.5 / Argon `--effort` forwarding in `AgyAdapter`, delegation tool hiding and 42-char MCP tool name capping for `agy` 1.5+.
+- **Fix(remote-media): close remaining mobile / Cloudflare Tunnel media & embed loading bugs:**
+  - Wire `connection.requestRejection` authorization into `/plugins/agy-link/embed` (matching `/media` and `/open`, returning 401/403 properly instead of loopback-only 403).
+  - Rewrite loopback `/plugins/agy-link/*` URLs (`127.0.0.1` / `localhost` / `[::1]`) immediately inside the client `MutationObserver` and inside `buildMediaUrl()` across `img`, `video`, `audio`, `source`, `iframe`, and `a` elements.
+  - Recover DSH `lK` failed-image `<span class="_imageAlt_">加载失败 · ...</span>` fallbacks for loopback `/plugins/agy-link/media` URLs and macOS `/Users/...` paths, and include `/Users/...` in server-side `rewriteImageMarkdown()`.
+  - Support `compat=1` video fallback on loopback plugin URLs and add iOS Safari `playsinline` / `webkit-playsinline` attributes.
+
+### 中文
+
+- **基于上游 `v0.6.113` 变基同步：** 完整吸收已合入上游的 3 个稳定性 PR（#237、#238、#239）、原生右侧栏视频/音频/TIFF/HEIC 预览器、Cloudflare Tunnel 鉴权 + RFC 9110 Range/HEAD/ETag 流式传输 + FFmpeg 兼容转码，以及原生 `ask_question` 提问卡片。
+- **保留本地定制能力：** 双通道（CLI + ACP）`dsh-model-review` 私有 IPC 桥接、Claude 5.5 / Argon `--effort` 透传、遗留桥接隐藏委托工具并截断超长 MCP 工具名（适配 `agy` 1.5+ 64 字符上限）。
+- **修复(移动端/远程媒体)：补齐手机浏览器与 Cloudflare Tunnel 媒体加载剩余缺陷：**
+  - 为 `/plugins/agy-link/embed` 接入 `connection.requestRejection` 鉴权（与 `/media`、`/open` 保持一致）。
+  - 在客户端 `MutationObserver` 回调及 `buildMediaUrl()` 中即时重写 `127.0.0.1` / `localhost` / `[::1]` 的 `/plugins/agy-link/*` 媒体地址，覆盖 `img`/`video`/`audio`/`source`/`iframe`/`a`。
+  - 恢复因移动端竞态先触发 `onError` 而退化为 `<span class="_imageAlt_">加载失败 · ...</span>` 的内联图片，同时在服务端和前端补全 macOS `/Users/...` 路径识别。
+  - 为回环插件 URL 启用视频 `compat=1` 自动兼容转码回退，并补齐 iOS Safari `playsinline` / `webkit-playsinline` 属性。
+
 ## 0.6.113 (2026-11-28)
 
 ### English

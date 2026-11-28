@@ -39,6 +39,49 @@ test('/embed serves confined HTML widgets with strict CSP and bridge script', as
   assert.match(okRes.text(), /"w1"/)
 })
 
+test('/embed honors DSH connection.requestRejection for remote Cloudflare Tunnel requests', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'agy-embed-auth-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const widget = join(dir, 'panel.html')
+  writeFileSync(widget, '<html><body>Panel</body></html>')
+
+  const seenHeaders: Array<Record<string, string | string[] | undefined>> = []
+  let decision: 401 | 403 | undefined = 401
+  const s = setup(
+    {
+      connection: () => ({
+        requestRejection(req: { readonly headers: Record<string, string | string[] | undefined> }) {
+          seenHeaders.push(req.headers)
+          return decision
+        },
+      }),
+    },
+    { workspaceRoot: dir },
+  )
+  const route = s.route('/plugins/agy-link/embed')
+  const url = '/?path=' + encodeURIComponent(widget) + '&id=w2'
+  const tunnelHeaders = { origin: 'https://dsh.cowboyblues.space', host: 'dsh.cowboyblues.space' }
+  const withHeaders = (headers: Record<string, string>) => ({
+    ...(fakeReq('GET', url) as Record<string, unknown>),
+    headers,
+  })
+
+  const unauth = await invoke(route, withHeaders(tunnelHeaders))
+  assert.equal(unauth.status(), 401)
+  assert.equal(unauth.text(), 'authentication required')
+
+  decision = 403
+  const forbidden = await invoke(route, withHeaders({ origin: 'https://evil.example' }))
+  assert.equal(forbidden.status(), 403)
+  assert.equal(forbidden.text(), 'cross-origin embed access denied')
+
+  decision = undefined
+  const ok = await invoke(route, withHeaders({ ...tunnelHeaders, cookie: 'dsh_session=valid' }))
+  assert.equal(ok.status(), 200)
+  assert.match(ok.text(), /Panel/)
+  assert.equal(seenHeaders.length, 3)
+})
+
 test('/ecosystem routes return snapshot, run sync, and toggle plugin state', async () => {
   const s = setup()
   const getEco = s.route('/plugins/agy-link/ecosystem')

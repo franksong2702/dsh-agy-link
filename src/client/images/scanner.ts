@@ -1,7 +1,11 @@
 // DOM scanner that turns rendered image/media alt-text and file links into previews and native file handlers.
 import { isInteractionLocked, onScrollSettle } from '../scroll-guard.ts';
 import { translateOr } from '../i18n-bridge.ts';
-import { buildMediaUrl, getOrigin, isImageFile, isVideoFile, isAudioFile, isLocalFilePath, openInSystem, shouldUseBuiltInMediaOnly } from './media.ts';
+import {
+  buildMediaUrl, extractImageMarkdownMatches, extractPluginMediaPath, getOrigin,
+  isAudioFile, isImageFile, isLocalFilePath, isRemoteClient, isVideoFile,
+  matchAltSpanToImage, openInSystem, rewriteLoopbackMediaElements, shouldUseBuiltInMediaOnly,
+} from './media.ts';
 import { enhanceAudioLink } from './audio.ts';
 import { openLightbox, setLightboxSidebarOpener, showToast } from './lightbox.ts';
 import { hasRelevantMutation } from './mutation-filter.ts';
@@ -205,19 +209,7 @@ function getReactProps(el: HTMLElement): Record<string, unknown> | null {
 }
 
 function rewriteMediaOrigins(origin: string): void {
-  if (!origin || origin.includes('127.0.0.1') || origin.includes('localhost')) return;
-  const images = document.querySelectorAll<HTMLImageElement>(
-    'img[src*="/plugins/agy-link/media"]:not([data-agy-origin-rewritten])',
-  );
-  for (let i = 0; i < images.length; i++) {
-    const img = images[i];
-    if (!img) continue;
-    if (img.src.includes('127.0.0.1')) {
-      const u = new URL(img.src);
-      img.src = `${origin}${u.pathname}${u.search}`;
-    }
-    img.dataset.agyOriginRewritten = 'true';
-  }
+  rewriteLoopbackMediaElements(origin);
 }
 
 /**
@@ -291,12 +283,7 @@ function enhanceAltSpans(): void {
     container.setAttribute(ALT_MD_ATTR, altFingerprint(mdText));
     if (!mdText) continue;
 
-    const imgMatches: Array<{ alt: string; target: string }> = [];
-    const re = /!\[(.*?)\]\((file:\/\/\/[^\s)]+|file:\/\/[^\s)]+|[A-Za-z]:[\\/][^\s)]+|\/home\/[^\s)]+|\/mnt\/[a-zA-Z]\/[^\s)]+|\\\\wsl\.localhost\\[^\s)]+)\)/g;
-    let m: RegExpExecArray | null;
-    while ((m = re.exec(mdText)) !== null) {
-      imgMatches.push({ alt: m[1] ?? '', target: m[2] ?? '' });
-    }
+    const imgMatches = extractImageMarkdownMatches(mdText);
     if (imgMatches.length === 0) {
       for (let j = 0; j < allSpans.length; j++) {
         const span = allSpans[j];
@@ -310,24 +297,25 @@ function enhanceAltSpans(): void {
       if (!span || span.dataset.agyEnhanced === 'true') continue;
       span.dataset.agyAltScanned = 'true';
 
-      const altText = (span.textContent ?? '').trim();
-      const match = imgMatches.find((im) => im.alt.trim() === altText) ?? imgMatches[j];
-      if (!match) continue;
+      const matched = matchAltSpanToImage(span.textContent ?? '', imgMatches, j);
+      if (!matched) continue;
+      const { match, displayAlt } = matched;
 
       span.dataset.agyEnhanced = 'true';
       const mediaUrl = buildMediaUrl(match.target);
+      const localPath = extractPluginMediaPath(match.target);
 
       const card = document.createElement('div');
       card.className = 'agy-image-card';
 
       const thumbWrap = document.createElement('div');
       thumbWrap.className = 'agy-image-thumb-wrap';
-      thumbWrap.title = translateOr('image.zoomHint', '{alt} (click to view full screen)', { alt: altText || 'Image' });
+      thumbWrap.title = translateOr('image.zoomHint', '{alt} (click to view full screen)', { alt: displayAlt || 'Image' });
 
       const img = document.createElement('img');
       img.className = 'agy-image-thumb';
       img.src = mediaUrl;
-      img.alt = altText || 'Preview';
+      img.alt = displayAlt || 'Preview';
       img.loading = 'lazy';
 
       img.onerror = () => {
@@ -338,16 +326,16 @@ function enhanceAltSpans(): void {
       thumbWrap.appendChild(img);
       card.appendChild(thumbWrap);
 
-      if (altText) {
+      if (displayAlt) {
         const caption = document.createElement('div');
         caption.className = 'agy-image-caption';
-        caption.textContent = altText;
+        caption.textContent = displayAlt;
         card.appendChild(caption);
       }
 
       thumbWrap.onclick = (e) => {
         e.stopPropagation();
-        openLightbox(mediaUrl, altText || 'Image Preview', match.target);
+        openLightbox(mediaUrl, displayAlt || 'Image Preview', localPath);
       };
 
       span.style.display = 'none';
@@ -550,7 +538,9 @@ export function installImageEnhancer(ctx?: any): () => void {
   injectStyles();
 
   const observer = new MutationObserver((mutations) => {
-    if (hasRelevantMutation(mutations)) scheduleImageScan();
+    if (!hasRelevantMutation(mutations)) return;
+    if (isRemoteClient()) rewriteMediaOrigins(getOrigin());
+    scheduleImageScan();
   });
 
   unbindImageSettle = onScrollSettle(() => {

@@ -11,7 +11,7 @@ import { h, useEffect, useState } from '../react.ts';
 import { translateOr } from '../i18n-bridge.ts';
 import {
   buildMediaUrl,
-  isRemoteUrl,
+  isLocalMediaTarget,
   openInSystem,
   probeMediaError,
   shouldUseBuiltInMediaOnly,
@@ -215,7 +215,7 @@ function createSidebarMediaRenderer(
     };
 
     const handleVideoError = (): void => {
-      if (!compatAttempted && filePath && !isRemoteUrl(filePath)) {
+      if (!compatAttempted && filePath && isLocalMediaTarget(filePath)) {
         setCompatAttempted(true);
         setLoading(true);
         setTranscoding(true);
@@ -319,6 +319,7 @@ function createSidebarMediaRenderer(
           src: mediaSrc,
           controls: true,
           playsInline: true,
+          'webkit-playsinline': '',
           preload: 'metadata',
           onLoadedMetadata: handleLoaded,
           onLoadedData: handleLoaded,

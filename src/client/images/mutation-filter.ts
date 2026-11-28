@@ -7,7 +7,7 @@ const IGNORED_ANCESTOR_SELECTOR =
 const TRACKED_MARKDOWN_SELECTOR = '[data-agy-alt-md], div[class*="_markdown_"], [data-markdown-variant]'
 
 const RELEVANT_ELEMENT_SELECTOR =
-  'a[href], img, span[class*="imageAlt"], span[class*="_imageAlt_"], div[class*="_markdown_"], [data-markdown-variant]'
+  'a[href], img, video, audio, source, iframe, span[class*="imageAlt"], span[class*="_imageAlt_"], div[class*="_markdown_"], [data-markdown-variant]'
 
 function closestElement(node: Node | null | undefined): Element | null {
   if (!node) return null
