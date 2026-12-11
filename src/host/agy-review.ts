@@ -16,6 +16,8 @@ interface ReviewGrant {
   signal: AbortSignal
   run(args: unknown, signal: AbortSignal): Promise<unknown>
   formatError?(error: unknown): string | undefined
+  policy?(args: unknown): unknown
+  policySummary?(): string
 }
 interface ModelReviewService {
   openAgyTurn(request: GenerateOptions): ReviewGrant | undefined

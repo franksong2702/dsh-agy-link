@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.6.113-dsh.session.3 (2026-12-05)
+
+- Keep admitted Codex Connect image generation and edit instructions resident in oversize MCP toolboxes. Use native on-demand discovery for other tools beyond the eager budget without changing their schemas or permissions. Name the image route only on steps admitting the tool.
+
 ## 0.6.113-dsh.session.1 (2026-11-28)
 
 ### English

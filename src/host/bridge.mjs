@@ -24,11 +24,11 @@ function runModelReviewStdio() {
   const TOKEN = process.env.DSH_MODEL_REVIEW_TOKEN || ''
   const MAX_LINE_BYTES = 192 * 1024
   const MAX_RESPONSE_BYTES = 160 * 1024
-  const INSTRUCTIONS = 'Use dsh_delegate_model ONLY when the user explicitly asks to invoke, consult, or review with another native DSH model (such as openai-codex/gpt-6.2-astra, openai-codex/gpt-6.2-sol, openai-codex/gpt-6.1-terra, or DeepSeek). Wait for the result and report the actual output or tool error without substituting another model or CLI.'
+  const INSTRUCTIONS = 'Use dsh_delegate_model to delegate work to authorized native DSH models (such as openai-codex/gpt-6.2-astra, openai-codex/gpt-6.2-sol, openai-codex/gpt-6.1-terra, or DeepSeek) in either read-only or workspace-write mode according to the active DSH compute policy (call dsh_compute_policy to inspect or switch profiles when compute budgets change) or whenever the user requests another model. Wait for the result and report the actual output or tool error without substituting another model or CLI.'
 
   const REVIEW_TOOL = {
     name: 'dsh_delegate_model',
-    description: 'Run an isolated read-only DSH review in the current project using an authorized native DSH model (e.g. "openai-codex/gpt-6.2-astra", "openai-codex/gpt-6.2-sol", "openai-codex/gpt-6.1-terra", or "deepseek-reasoner").',
+    description: 'Delegate a task in the current project to an authorized native DSH model (e.g. "openai-codex/gpt-6.2-astra", "openai-codex/gpt-6.2-sol", "openai-codex/gpt-6.1-terra", or "deepseek-reasoner"). Defaults to read-only (ideal for writing, prompt drafting, code review, and audits); pass sandboxMode="workspace-write" to let the delegated model edit files and run shell/test commands inside the project workspace.',
     inputSchema: {
       type: 'object',
       additionalProperties: false,
@@ -40,11 +40,36 @@ function runModelReviewStdio() {
         },
         prompt: {
           type: 'string',
-          description: 'Specific review prompt or question for the reviewer model.',
+          description: 'Self-contained task, review, or implementation prompt for the delegated model.',
         },
         effort: {
           type: 'string',
           description: 'Optional exact reasoning effort (for example low, medium, high, xhigh); omit unless requested.',
+        },
+        sandboxMode: {
+          type: 'string',
+          enum: ['read-only', 'workspace-write'],
+          description: 'Optional sandbox mode: "read-only" (default) for analysis/writing/review, or "workspace-write" to allow scoped file edits and shell/test execution inside the current project workspace.',
+        },
+      },
+    },
+  }
+
+  const POLICY_TOOL = {
+    name: 'dsh_compute_policy',
+    description: 'Inspect or hot-switch the active DSH compute routing policy (~/.dsh/compute-policy.json) so cross-model delegation (Codex, Codex Image 2.6, Gemini) adapts when compute quotas change.',
+    inputSchema: {
+      type: 'object',
+      additionalProperties: false,
+      properties: {
+        action: {
+          type: 'string',
+          enum: ['get', 'list', 'switch'],
+          description: '"get" (default) reads the active profile & routing rules; "list" lists all profiles; "switch" updates activeProfile.',
+        },
+        profile: {
+          type: 'string',
+          description: 'Profile name when action is "switch" (e.g. "codex-abundant", "balanced", "gemini-primary").',
         },
       },
     },
@@ -94,14 +119,20 @@ function runModelReviewStdio() {
 
   async function handleReviewRpc(id, method, params) {
     if (method === 'initialize') {
+      let instructions = INSTRUCTIONS
+      try {
+        const ready = await ipcRequest('GET', '/ready', undefined, 1_500)
+        const summary = typeof ready.body?.policySummary === 'string' ? ready.body.policySummary.trim() : ''
+        if (summary) instructions = `${INSTRUCTIONS}\n\n${summary}`
+      } catch { /* best-effort */ }
       send({
         jsonrpc: '2.0',
         id,
         result: {
           protocolVersion: PROTOCOL,
-          instructions: INSTRUCTIONS,
+          instructions,
           capabilities: { tools: {} },
-          serverInfo: { name: 'dsh-model-review', version: '0.2.0' },
+          serverInfo: { name: 'dsh-model-review', version: '0.3.0' },
         },
       })
       return
@@ -114,7 +145,10 @@ function runModelReviewStdio() {
     if (method === 'tools/list') {
       try {
         const ready = await ipcRequest('GET', '/ready', undefined, 3_000)
-        send({ jsonrpc: '2.0', id, result: { tools: ready.status === 200 && ready.body?.ok ? [REVIEW_TOOL] : [] } })
+        const tools = ready.status === 200 && ready.body?.ok
+          ? (ready.body?.hasPolicy ? [REVIEW_TOOL, POLICY_TOOL] : [REVIEW_TOOL])
+          : []
+        send({ jsonrpc: '2.0', id, result: { tools } })
       } catch {
         send({ jsonrpc: '2.0', id, result: { tools: [] } })
       }
@@ -122,27 +156,28 @@ function runModelReviewStdio() {
     }
     if (method === 'tools/call') {
       const name = params && params.name
-      if (name !== 'dsh_delegate_model') {
+      if (name !== 'dsh_delegate_model' && name !== 'dsh_compute_policy') {
         send({ jsonrpc: '2.0', id, result: { content: [{ type: 'text', text: 'Unknown tool.' }], isError: true } })
         return
       }
       const args = (params && typeof params.arguments === 'object' && params.arguments !== null && !Array.isArray(params.arguments))
         ? params.arguments
-        : null
+        : (name === 'dsh_compute_policy' ? {} : null)
       if (!args) {
         send({ jsonrpc: '2.0', id, result: { content: [{ type: 'text', text: 'Invalid arguments.' }], isError: true } })
         return
       }
+      const isPolicy = name === 'dsh_compute_policy'
       try {
-        const res = await ipcRequest('POST', '/call', args, 9 * 60_000)
+        const res = await ipcRequest('POST', isPolicy ? '/policy' : '/call', args, isPolicy ? 15_000 : 9 * 60_000)
         if (res.status !== 200 || res.body?.ok !== true) {
-          const errText = typeof res.body?.error === 'string' ? res.body.error : 'Model review failed.'
+          const errText = typeof res.body?.error === 'string' ? res.body.error : (isPolicy ? 'Compute policy request failed.' : 'Model delegation failed.')
           send({ jsonrpc: '2.0', id, result: { content: [{ type: 'text', text: errText }], isError: true } })
           return
         }
         send({ jsonrpc: '2.0', id, result: { content: [{ type: 'text', text: String(res.body.text ?? '') }] } })
       } catch {
-        send({ jsonrpc: '2.0', id, result: { content: [{ type: 'text', text: 'Model review channel is unavailable.' }], isError: true } })
+        send({ jsonrpc: '2.0', id, result: { content: [{ type: 'text', text: 'Model delegation channel is unavailable.' }], isError: true } })
       }
       return
     }

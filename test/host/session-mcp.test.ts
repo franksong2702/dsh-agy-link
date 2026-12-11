@@ -58,20 +58,24 @@ test('private review IPC: oneshot token/endpoint isolation, native routes, and q
 
     // Disallowed route (antigravity recursion) fails closed with 400
     assert.equal((await ipcCall(socket, 'POST', '/call', token, { model: 'antigravity/claude-opus-5-5', prompt: 'hi' })).status, 400)
-    // Extra cwd override fails closed with 400
+    // Extra cwd override or invalid sandboxMode fails closed with 400
     assert.equal((await ipcCall(socket, 'POST', '/call', token, { model: 'openai-codex/gpt-6.2-astra', prompt: 'hi', cwd: '/' })).status, 400)
+    assert.equal((await ipcCall(socket, 'POST', '/call', token, { model: 'openai-codex/gpt-6.2-astra', prompt: 'hi', sandboxMode: 'danger-full-access' })).status, 400)
 
-    // Authorized native routes (Astra, Sol, DeepSeek) succeed up to MAX_ATTEMPTS (3)
-    const r1 = await ipcCall(socket, 'POST', '/call', token, { model: 'openai-codex/gpt-6.2-astra', prompt: 'p1' })
+    // Authorized native routes (Astra, Sol, DeepSeek, workspace-write) succeed up to MAX_ATTEMPTS (12)
+    const r1 = await ipcCall(socket, 'POST', '/call', token, { model: 'openai-codex/gpt-6.2-astra', prompt: 'p1', sandboxMode: 'workspace-write' })
     assert.equal(r1.status, 200)
     const r2 = await ipcCall(socket, 'POST', '/call', token, { model: 'openai-codex/gpt-6.2-sol', prompt: 'p2', effort: 'high' })
     assert.equal(r2.status, 200)
-    const r3 = await ipcCall(socket, 'POST', '/call', token, { model: 'deepseek-reasoner', prompt: 'p3' })
+    const r3 = await ipcCall(socket, 'POST', '/call', token, { model: 'deepseek-reasoner', prompt: 'p3', sandboxMode: 'read-only' })
     assert.equal(r3.status, 200)
-    assert.equal(seen.length, 3)
+    for (let i = 4; i <= 12; i++) {
+      assert.equal((await ipcCall(socket, 'POST', '/call', token, { model: 'openai-codex/gpt-6.2-astra', prompt: `p${i}` })).status, 200)
+    }
+    assert.equal(seen.length, 12)
 
-    // 4th attempt hits per-turn quota ceiling (429)
-    assert.equal((await ipcCall(socket, 'POST', '/call', token, { model: 'openai-codex/gpt-6.2-astra', prompt: 'p4' })).status, 429)
+    // 13th attempt hits per-turn quota ceiling (429)
+    assert.equal((await ipcCall(socket, 'POST', '/call', token, { model: 'openai-codex/gpt-6.2-astra', prompt: 'p13' })).status, 429)
     grant.dispose()
   } finally {
     mcp.dispose()

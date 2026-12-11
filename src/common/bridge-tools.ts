@@ -16,7 +16,7 @@ const BASIC_TOOLS = new Set([
 
 export const INTERNAL_TOOL_NAMES: ReadonlySet<string> = new Set([
   'agy_ask', 'agy_tool', 'agy_image',
-  'dsh_list_models', 'dsh_delegate_model', 'dsh_check_delegation',
+  'dsh_list_models', 'dsh_delegate_model', 'dsh_check_delegation', 'dsh_compute_policy',
 ])
 
 export function bridgeAllows(scope: Scope, allowlist: string): (name: string) => boolean {

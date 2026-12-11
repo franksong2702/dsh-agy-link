@@ -10,6 +10,7 @@ import { createServer } from 'node:http'
 import { resolve } from 'node:path'
 import { createInterface } from 'node:readline'
 import { test } from 'node:test'
+import { prepareMcpTools, estimateMcpToolsTokens } from '../../src/host/mcp-schema.ts'
 import { BridgeSteps } from '../../src/host/bridge-steps.ts'
 import { startMcpBridge } from '../../src/host/mcp-bridge.ts'
 import { isDeferredToolSignal, isPermissionDenial } from '../../src/host/mcp-defer.ts'
@@ -88,6 +89,44 @@ test('bridge.mjs surfaces non-JSON 403/502 errors and rejects invalid 200 JSON w
       child.stdin.end()
       await closed
     }
+  })
+})
+
+test('173-tool budget: image stays eager with intact edit instructions; deferred Colab tools still dispatch by name', async () => {
+  const key = 'antigravity/alwaysLoad'
+  const heavy = ['codex_connect_image_generate', 'colab_gpu_video', 'colab_gpu_models']
+  const raw = [...heavy, ...Array.from({ length: 170 }, (_, i) => `small_${i}`)].map((name, i) => ({
+    name, dshName: name, description: i < 3 ? `Keep this semantic contract: ${'long full instructions '.repeat(300)}` : 'Read-only test tool.',
+    inputSchema: { type: 'object', properties: { prompt: { type: 'string', description: 'Use exact attachment handles for edits.' } } },
+  }))
+  const prepared = prepareMcpTools(raw)
+  assert.deepEqual(prepared.map(t => t.name), raw.map(t => t.name))
+  assert.deepEqual(prepared.slice(0, 3).map(t => t._meta?.[key]), [true, false, false])
+  assert.ok(estimateMcpToolsTokens(prepared.filter(t => t._meta?.[key])) <= 9000)
+  for (let i = 0; i < 3; i++) {
+    assert.equal(prepared[i]?.description, raw[i]?.description)
+    assert.deepEqual(prepared[i]?.inputSchema, raw[i]?.inputSchema)
+  }
+  const dispatched: string[] = []
+  await withMockBridgeTarget((path, body) => {
+    if (path === '/tools') return { status: 200, body: JSON.stringify({ tools: prepared }) }
+    dispatched.push(JSON.parse(body).dshName)
+    return { status: 200, body: JSON.stringify({ ok: true, content: [{ type: 'text', text: 'ok' }] }) }
+  }, async url => {
+    const child = spawn(process.execPath, [resolve('src/host/bridge.mjs')], { env: { DSH_MCP_URL: url, DSH_MCP_TOKEN: 'test' } })
+    const closed = once(child, 'exit')
+    const lines = createInterface({ input: child.stdout })[Symbol.asyncIterator]()
+    async function rpc(method: string, params: unknown) {
+      child.stdin.write(JSON.stringify({ id: 1, jsonrpc: '2.0', method, params }) + '\n')
+      return JSON.parse((await lines.next()).value!)
+    }
+    try {
+      const list = (await rpc('tools/list', {})).result.tools
+      assert.equal(list.length, 173)
+      assert.deepEqual(list.slice(0, 3).map((t: typeof prepared[number]) => t._meta?.[key]), [true, false, false])
+      for (const name of heavy) assert.equal((await rpc('tools/call', { name, arguments: {} })).result.content[0].text, 'ok')
+      assert.deepEqual(dispatched, heavy)
+    } finally { child.stdin.end(); await closed }
   })
 })
 

@@ -12,7 +12,8 @@ import { readJsonBody } from './read-json-body.ts'
 
 const ALLOWED_REVIEW_MODEL_RE = /^(?:(?:openai-codex|deepseek-official|deepseek-account)\/[a-z0-9._-]+|gpt-6\.[0-9]+-[a-z0-9-]+|6\.[0-9]+[\s-]+(?:astra|sol|terra)|astra|deepseek(?:-[a-z0-9._-]+)?)$/i
 const MAX_JSON_BYTES = 128 * 1024
-const MAX_ATTEMPTS = 3
+const MAX_ATTEMPTS = 12
+const MAX_CONCURRENT = 3
 const CALL_TIMEOUT_MS = 8 * 60_000
 const GRANT_TIMEOUT_MS = 20 * 60_000
 const SESSION_IDLE_TTL_MS = 2 * 60 * 60_000
@@ -22,6 +23,8 @@ export interface SessionMcpInput {
   run: (args: unknown, signal: AbortSignal) => Promise<unknown>
   /** Trusted host can make known failures actionable without leaking raw errors. */
   formatError?: (error: unknown) => string | undefined
+  policy?: (args: unknown) => unknown
+  policySummary?: () => string
 }
 
 export interface SessionMcpGrant {
@@ -66,11 +69,18 @@ function reviewError(input: SessionMcpInput, error: unknown): string {
 }
 
 function reviewArgs(value: Record<string, unknown>): boolean {
-  return Object.keys(value).every((key) => key === 'model' || key === 'prompt' || key === 'effort')
+  return Object.keys(value).every((key) => key === 'model' || key === 'prompt' || key === 'effort' || key === 'sandboxMode')
     && typeof value.model === 'string' && Buffer.byteLength(value.model) <= 128 && ALLOWED_REVIEW_MODEL_RE.test(value.model.trim())
     && typeof value.prompt === 'string' && value.prompt.trim() !== ''
     && (!Object.hasOwn(value, 'effort') || (typeof value.effort === 'string'
       && value.effort.trim() !== '' && Buffer.byteLength(value.effort) <= 64))
+    && (!Object.hasOwn(value, 'sandboxMode') || value.sandboxMode === 'read-only' || value.sandboxMode === 'workspace-write')
+}
+
+function policyArgs(value: Record<string, unknown>): boolean {
+  return Object.keys(value).every((key) => key === 'action' || key === 'profile')
+    && (!Object.hasOwn(value, 'action') || value.action === 'get' || value.action === 'list' || value.action === 'switch')
+    && (!Object.hasOwn(value, 'profile') || (typeof value.profile === 'string' && value.profile.trim() !== '' && Buffer.byteLength(value.profile) <= 64))
 }
 
 function waitForReview(work: Promise<unknown>, signal: AbortSignal): Promise<unknown> {
@@ -119,11 +129,16 @@ async function openPrivateReviewSocket(
   }
 
   let currentTurn: TurnSlotState | null = null
-  let busy = false
+  let inFlight = 0
   let revoked = false
-  let pending: AbortController | undefined
+  const pendingControllers = new Set<AbortController>()
   let rejectListen: ((error: Error) => void) | undefined
   let idleTimer: NodeJS.Timeout | undefined
+
+  const abortPending = (error: Error): void => {
+    for (const c of [...pendingControllers]) c.abort(error)
+    pendingControllers.clear()
+  }
 
   const armIdleTimer = (): void => {
     if (idleTimer) clearTimeout(idleTimer)
@@ -136,7 +151,7 @@ async function openPrivateReviewSocket(
     if (!slot || currentTurn !== slot) return
     slot.input.signal.removeEventListener('abort', slot.abortListener)
     currentTurn = null
-    pending?.abort(new Error('Model review turn grant ended.'))
+    abortPending(new Error('Model review turn grant ended.'))
     if (mode === 'oneshot') revoke()
   }
 
@@ -180,39 +195,68 @@ async function openPrivateReviewSocket(
     token.fill(0)
     const error = new Error('Model review grant was revoked.')
     rejectListen?.(error)
-    pending?.abort(error)
+    abortPending(error)
     server.close()
     server.closeAllConnections()
     removeDirectory()
+  }
+
+  async function handlePolicy(req: IncomingMessage, res: ServerResponse, turn: TurnSlotState): Promise<void> {
+    if (typeof turn.input.policy !== 'function') return send(res, 404, { error: 'Compute policy channel is unavailable.' })
+    const length = req.headers['content-length']
+    if (typeof length !== 'string' || !/^\d+$/.test(length)) return send(res, 411, { error: 'Expected a bounded JSON body.' })
+    if (Number(length) > MAX_JSON_BYTES) return send(res, 413, { error: 'Compute policy request exceeds the size limit.' })
+    const { value, invalid, tooLarge } = await readJsonBody(req, { maxBytes: MAX_JSON_BYTES })
+    if (revoked || res.destroyed || turn !== currentTurn || turn.input.signal.aborted) return
+    if (tooLarge) return send(res, 413, { error: 'Compute policy request exceeds the size limit.' })
+    if (invalid || !policyArgs(value)) return send(res, 400, { error: 'Expected action ("get" | "list" | "switch") and optional profile.' })
+    try {
+      const result = await turn.input.policy(value)
+      const text = typeof result === 'string' ? result : JSON.stringify(result)
+      send(res, 200, { ok: true, text: text ?? '{}' })
+    } catch (error) {
+      send(res, 502, { error: reviewError(turn.input, error) })
+    }
   }
 
   async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> {
     if (revoked || !authorized(req, token)) return send(res, 401, { error: 'Model review grant is not authorized.' })
     armIdleTimer()
     if (req.method === 'GET' && req.url === '/ready') {
+      const policyMeta = {
+        hasPolicy: typeof currentTurn?.input.policy === 'function',
+        policySummary: currentTurn?.input.policySummary?.() ?? '',
+      }
       if (mode === 'session') {
         if (currentTurn && currentTurn.attempts >= MAX_ATTEMPTS) return send(res, 429, { error: 'Model review quota exhausted.' })
-        return send(res, 200, { ok: true })
+        return send(res, 200, { ok: true, ...policyMeta })
       }
       if (!currentTurn || currentTurn.input.signal.aborted || performance.now() >= currentTurn.expires) {
         revoke()
         return
       }
-      return currentTurn.attempts < MAX_ATTEMPTS ? send(res, 200, { ok: true }) : send(res, 429, { error: 'Model review quota exhausted.' })
+      return currentTurn.attempts < MAX_ATTEMPTS ? send(res, 200, { ok: true, ...policyMeta }) : send(res, 429, { error: 'Model review quota exhausted.' })
+    }
+    const turn = currentTurn
+    if (req.method === 'POST' && req.url === '/policy') {
+      if (!turn || turn.input.signal.aborted || performance.now() >= turn.expires) {
+        if (mode === 'oneshot') { revoke(); return }
+        return send(res, 403, { error: 'No active DSH turn owns this model review channel.' })
+      }
+      return handlePolicy(req, res, turn)
     }
     if (req.method !== 'POST' || req.url !== '/call') return send(res, 404, { error: 'Unknown route.' })
-    const turn = currentTurn
     if (!turn || turn.input.signal.aborted || performance.now() >= turn.expires) {
       if (mode === 'oneshot') { revoke(); return }
       return send(res, 403, { error: 'No active DSH turn owns this model review channel.' })
     }
-    if (busy) return send(res, 409, { error: 'A model review is already in progress.' })
+    if (inFlight >= MAX_CONCURRENT) return send(res, 409, { error: 'Too many model delegations are already in progress.' })
     if (turn.attempts >= MAX_ATTEMPTS) return send(res, 429, { error: 'Model review quota exhausted.' })
     const length = req.headers['content-length']
     if (typeof length !== 'string' || !/^\d+$/.test(length)) return send(res, 411, { error: 'Expected a bounded JSON body.' })
     if (Number(length) > MAX_JSON_BYTES) return send(res, 413, { error: 'Model review request exceeds the size limit.' })
 
-    busy = true
+    inFlight++
     let workOwnsSlot = false
     try {
       const { value, invalid, tooLarge } = await readJsonBody(req, { maxBytes: MAX_JSON_BYTES })
@@ -222,10 +266,10 @@ async function openPrivateReviewSocket(
         return
       }
       if (tooLarge) return send(res, 413, { error: 'Model review request exceeds the size limit.' })
-      if (invalid || !reviewArgs(value)) return send(res, 400, { error: 'Expected a supported DSH model and prompt, with optional effort only.' })
+      if (invalid || !reviewArgs(value)) return send(res, 400, { error: 'Expected a supported DSH model and prompt, with optional effort or sandboxMode.' })
       turn.attempts++
       const controller = new AbortController()
-      pending = controller
+      pendingControllers.add(controller)
       const disconnect = () => controller.abort(new Error('Model review client disconnected.'))
       res.once('close', disconnect)
       const timer = setTimeout(() => controller.abort(new Error('Model review timed out.')), CALL_TIMEOUT_MS).unref()
@@ -233,8 +277,8 @@ async function openPrivateReviewSocket(
         controller.signal.throwIfAborted()
         return turn.input.run(value, controller.signal)
       }).finally(() => {
-        pending = undefined
-        busy = false
+        pendingControllers.delete(controller)
+        inFlight--
       })
       workOwnsSlot = true
       try {
@@ -252,7 +296,7 @@ async function openPrivateReviewSocket(
         res.off('close', disconnect)
       }
     } finally {
-      if (!workOwnsSlot) busy = false
+      if (!workOwnsSlot) inFlight--
     }
   }
 

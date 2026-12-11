@@ -77,6 +77,8 @@ function bridgeRouting(server: string, tools: NonNullable<AgyGenerateOptions['to
   if (!exposed.length) return ''
   const colliding = exposed.filter(({ tool, name }) => AGY_BUILTIN_TOOLS.has(tool.name) || AGY_BUILTIN_TOOLS.has(name))
   let hint = `For this DSH session, use the tools exposed on MCP server ${server}. Use its advertised tool names and schemas for the current step.`
+  const image = exposed.find(({ tool }) => tool.name === 'codex_connect_image_generate')
+  if (image) hint += ` For requested Codex Connect / ChatGPT image generation or edits, use ${image.name} on MCP server ${server} without switching chat models. Do not substitute AGY generate_image.`
   if (colliding.length) {
     const labels = colliding.map(({ tool, name }) => tool.name === name ? name : `${tool.name} (MCP name ${name})`)
     hint += ` For ${labels.join(', ')}, you MUST use MCP server ${server} in this DSH session. Never call AGY's same-named built-in tools for these operations.`

@@ -372,6 +372,23 @@ export function prepareMcpTools(
 
   if (estimateMcpToolsTokens(tools) <= maxTokens) return tools
 
+  // When image generation is admitted, keep its backend and edit contract intact.
+  // agy discovers MCP tools on demand unless alwaysLoad is set. Keep the full
+  // tools/list (and unchanged /call admission); budget only the pinned declarations.
+  // Leave headroom for tool prefixes, discovery, built-ins and other MCP servers.
+  if (tools.some(t => t.dshName === 'codex_connect_image_generate')) {
+    const direct = new Set<McpToolDef>()
+    const order = tools.map((tool, index) => ({ tool, index, cost: estimateMcpToolsTokens([tool]) + 32 }))
+    order.sort((a, b) => Number(b.tool.dshName === 'codex_connect_image_generate') - Number(a.tool.dshName === 'codex_connect_image_generate') || a.cost - b.cost || a.index - b.index)
+    let remaining = Math.floor(maxTokens / 2)
+    for (const { tool, cost } of order) {
+      if (tool.dshName !== 'codex_connect_image_generate' && (cost > remaining || tool._meta?.['antigravity/alwaysLoad'] !== true)) continue
+      direct.add(tool)
+      remaining -= cost
+    }
+    return tools.map(tool => ({ ...tool, _meta: { ...tool._meta, 'antigravity/alwaysLoad': direct.has(tool) } }))
+  }
+
   // Stage 1: strip `title` fields across schemas
   tools = tools.map((t) => ({ ...t, inputSchema: stripTitles(t.inputSchema) as Record<string, unknown> }))
   if (estimateMcpToolsTokens(tools) <= maxTokens) return tools

@@ -493,8 +493,13 @@ test('route hints qualify only advertised collisions and preserve the leading sl
     assert.ok(all.startsWith('/plan'))
     for (const name of names) assert.ok(all.includes(name))
     assert.match(all, /MUST use MCP server dsh-tools-4242.*Never call AGY's same-named built-in/)
+    const image = 'codex_connect_image_generate'
+    assert.match(await makePrompt([image], server), /use codex_connect_image_generate on MCP server dsh-tools-4242/)
+    assert.doesNotMatch(await makePrompt(['view_image'], server), /codex_connect_image_generate/)
+    assert.doesNotMatch(await makePrompt([image]), /codex_connect_image_generate/)
     cfg.mcpBridgeScope = 'host-only'
     cfg.mcpToolAllowlist = 'read_file,send.message,send_message,read_ticket'
+    assert.doesNotMatch(await makePrompt([image, 'read_ticket'], server), /codex_connect_image_generate/)
     const filtered = await makePrompt(['read_file', 'send.message', 'send_message', 'schedule'], server)
     assert.match(filtered, /send_message \(MCP name send_message__2\)/)
     assert.doesNotMatch(filtered, /read_file|schedule/)
